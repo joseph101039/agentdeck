@@ -26,6 +26,12 @@
   footer shows it as not applicable and nothing is written to `~/.codex`;
   without iTerm2, restore explains why it can't run.
 
+### Fixed
+
+- **Codex sessions resume working after auto-reviewed approvals.** The new
+  `PostToolUse` hook clears a waiting status as soon as a tool finishes.
+  Reinstall hooks from AgentDeck to add and trust it.
+
 ## 0.5.0
 
 Restore your agent sessions after a reboot or an iTerm restart, a list

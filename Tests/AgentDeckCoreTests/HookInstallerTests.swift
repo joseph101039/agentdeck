@@ -104,6 +104,7 @@ final class HookInstallerTests {
         #expect((perms?["allow"] as? [String])?.first == "Bash(*)")
 
         let hooks = try #require(after["hooks"] as? [String: Any])
+        #expect(hooks["PostToolUse"] == nil)
         let stopEntries = try #require(hooks["Stop"] as? [Any])
         #expect(stopEntries.count == 2)
         #expect(HookInstaller.contains("/usr/bin/say", in: stopEntries))
@@ -148,6 +149,31 @@ final class HookInstallerTests {
         let after = try read(url)
         let hooks = try #require(after["hooks"] as? [String: Any])
         #expect(Set(hooks.keys) == Set(HookInstaller.codexEvents))
+        #expect(HookInstaller.commandStrings(in: hooks["PostToolUse"] ?? [])
+                == [installer.command(for: .codex)])
+        #expect(installer.isInstalled(provider: .codex, in: url))
+    }
+
+    @Test func reinstallUpgradesFiveEventCodexInstallAndPreservesForeignHooks() throws {
+        let url = dir.appendingPathComponent("hooks.json")
+        let oldEvents = ["SessionStart", "UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"]
+        let ours = installer.command(for: .codex)
+        let ourHook = ["type": "command", "command": ours]
+        let foreignStop = "/usr/bin/say done"
+        let foreignPostTool = "/usr/local/bin/audit-tool codex"
+        var hooks = Dictionary(uniqueKeysWithValues: oldEvents.map { ($0, [["hooks": [ourHook]]]) })
+        hooks["Stop"] = [["hooks": [ourHook, ["type": "command", "command": foreignStop]]]]
+        try write(["hooks": hooks], to: url)
+        #expect(!installer.isInstalled(provider: .codex, in: url))
+
+        hooks["PostToolUse"] = [["hooks": [["type": "command", "command": foreignPostTool]]]]
+        try write(["hooks": hooks], to: url)
+        #expect(!installer.isInstalled(provider: .codex, in: url))
+
+        #expect(try installer.installCodex(hooksURL: url))
+        let updated = try #require(try read(url)["hooks"] as? [String: Any])
+        #expect(HookInstaller.commandStrings(in: updated["Stop"] ?? []) == [foreignStop, ours])
+        #expect(HookInstaller.commandStrings(in: updated["PostToolUse"] ?? []) == [foreignPostTool, ours])
         #expect(installer.isInstalled(provider: .codex, in: url))
     }
 

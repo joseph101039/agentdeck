@@ -24,11 +24,11 @@ final class HookProcessorTests {
 
     func process(
         _ provider: Provider, _ dict: [String: Any],
-        env: [String: String] = [:], parentPid: pid_t? = nil
+        env: [String: String] = [:], parentPid: pid_t? = nil, now: Date = Date()
     ) -> HookAction {
         HookProcessor.process(
             provider: provider, payloadData: payload(dict),
-            environment: env, parentPid: parentPid, store: store
+            environment: env, parentPid: parentPid, store: store, now: now
         )
     }
 
@@ -265,6 +265,59 @@ final class HookProcessorTests {
         ])
         #expect(action == .keep)
         #expect(store.load(key: "claude-late")?.state == .ready)
+    }
+
+    @Test func codexPostToolUseResumesWaitingRow() throws {
+        let before = Date(timeIntervalSince1970: 100)
+        let now = Date(timeIntervalSince1970: 200)
+        let waiting = SessionSnapshot(
+            provider: .codex, sessionId: "waiting", projectPath: "/p",
+            state: .waiting, event: "PermissionRequest", updatedAt: before,
+            terminalSessionId: "w0t0p0:GUID", agentPid: 123,
+            notificationType: "permission_prompt", permissionMode: "default",
+            model: "gpt-5.6-sol", modelObservedAt: before, effort: "high"
+        )
+        try store.write(waiting)
+
+        let action = process(.codex, [
+            "hook_event_name": "PostToolUse", "session_id": waiting.sessionId,
+            "tool_input": ["command": "fixture input"], "tool_response": "fixture output",
+        ], now: now)
+        #expect(action == .resumeIfWaiting)
+        var expected = waiting
+        expected.state = .working
+        expected.event = "PostToolUse"
+        expected.updatedAt = now
+        expected.notificationType = nil
+        #expect(store.load(key: waiting.key) == expected)
+        let written = String(decoding: try Data(contentsOf: store.url(forKey: waiting.key)), as: UTF8.self)
+        #expect(!written.contains("fixture input"))
+        #expect(!written.contains("fixture output"))
+    }
+
+    @Test(arguments: [SessionState.working, .done])
+    func codexPostToolUseLeavesOtherRowsUntouched(state: SessionState) throws {
+        let existing = SessionSnapshot(
+            provider: .codex, sessionId: "active", projectPath: "/p", state: state,
+            event: state == .working ? "UserPromptSubmit" : "Stop",
+            updatedAt: Date(timeIntervalSince1970: 100), model: "original-model"
+        )
+        try store.write(existing)
+        let url = store.url(forKey: existing.key)
+        let original = try Data(contentsOf: url)
+
+        #expect(process(.codex, [
+            "hook_event_name": "PostToolUse", "session_id": existing.sessionId,
+            "cwd": "/other", "model": "other-model",
+        ], now: Date(timeIntervalSince1970: 200)) == .ignore)
+        #expect(try Data(contentsOf: url) == original)
+    }
+
+    @Test func codexPostToolUseNeverCreatesARow() {
+        #expect(process(.codex, [
+            "hook_event_name": "PostToolUse", "session_id": "unknown",
+        ]) == .ignore)
+        #expect(!FileManager.default.fileExists(atPath: store.url(forKey: "codex-unknown").path))
     }
 
     @Test func codexLifecycleFixture() {

@@ -4,9 +4,8 @@ import Foundation
 /// payload-parsing path — the one component that must never fail loudly in
 /// production — is unit-testable with recorded fixtures.
 public enum HookProcessor {
-    /// Fields carried on every hook payload that describe the session rather
-    /// than its content. Conversation content (`prompt`,
-    /// `last_assistant_message`, `tool_input`, …) is never read.
+    /// Selects session metadata from the decoded hook payload.
+    /// Fields such as `prompt`, `tool_input` and `tool_response` are discarded.
     static func metadata(from payload: [String: Any]) -> (
         notificationType: String?, permissionMode: String?,
         model: String?, effort: String?, errorKind: String?
@@ -68,13 +67,22 @@ public enum HookProcessor {
                 break
             case .remove:
                 store.remove(key: key)
-            case .set, .keep:
+            case .set, .keep, .resumeIfWaiting:
                 let existing = store.load(key: key)
+                let state: SessionState
+                if action == .resumeIfWaiting {
+                    // PermissionRequest lacks tool_use_id, so a parallel sibling
+                    // tool can clear the wait while a real prompt is still open.
+                    guard existing?.state == .waiting else { return .ignore }
+                    state = .working
+                } else if case .set(let newState) = action {
+                    state = newState
+                } else {
+                    state = existing?.state ?? .ready
+                }
                 // .keep refreshes metadata only: the state, its event and its
                 // time stay, so an acknowledged done/wait doesn't re-alert
                 let kept = action == .keep ? existing : nil
-                let state: SessionState
-                if case .set(let s) = action { state = s } else { state = existing?.state ?? .ready }
                 // Stop only ever updates: creating on Stop would resurrect a
                 // session that a concurrent SessionEnd hook just removed
                 if event == "Stop" && existing == nil { return .ignore }

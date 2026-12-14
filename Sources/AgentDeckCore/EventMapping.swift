@@ -4,6 +4,8 @@ public enum HookAction: Equatable, Sendable {
     case set(SessionState)
     /// Refresh the row's metadata but keep its state (ready when there is no row yet).
     case keep
+    /// Return an existing waiting row to working.
+    case resumeIfWaiting
     case remove
     case ignore
 }
@@ -11,9 +13,9 @@ public enum HookAction: Equatable, Sendable {
 /// Maps provider lifecycle hook events to session-state actions.
 ///
 /// Claude events verified against code.claude.com/docs/en/hooks (2026-07).
-/// Codex (cli 0.145+) fires SessionStart/UserPromptSubmit/Stop/SessionEnd —
-/// verified live — and accepts PermissionRequest; it has no StopFailure, so
-/// codex sessions never reach .error and the PID sweep backstops removal.
+/// Codex uses PermissionRequest and PostToolUse for approval waits. It has
+/// no StopFailure, so its sessions never reach .error and the PID sweep
+/// backstops removal.
 public enum EventMapping {
     /// Notification types that mean "this session is BLOCKED on a human".
     /// agent_needs_input = a background/subagent task blocked on the user.
@@ -65,6 +67,8 @@ public enum EventMapping {
             return .set(.working)
         case "PermissionRequest":
             return .set(.waiting)
+        case "PostToolUse":
+            return provider == .codex ? .resumeIfWaiting : .ignore
         case "Notification":
             guard let type = notificationType?.lowercased() else { return .ignore }
             let waiting = waitingNotificationPrefixes.contains { type.hasPrefix($0) }

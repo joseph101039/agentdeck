@@ -27,7 +27,7 @@ to that exact iTerm2 tab/pane.
 AgentDeck's installer edits two files you own:
 
 - `~/.claude/settings.json` — adds hook entries for 7 lifecycle events
-- `~/.codex/hooks.json` — adds hook entries for 5 lifecycle events
+- `~/.codex/hooks.json` — adds hook entries for 6 lifecycle events
 
 Every edit preserves your existing settings and hooks, is idempotent, and
 creates a timestamped `.bak` backup next to the file (last 5 kept). Known
@@ -63,8 +63,9 @@ displayed. (Through 0.4.1 that was not strictly true: an unrenamed Codex
 thread's title — i.e. a prompt — could appear as a row title and in a
 notification if it was under 60 characters.)
 
-Precisely where that boundary sits: "parsed past" means transcript bytes
-are read into memory to find those two fields, and discarded. Finding a
+The helper decodes hook payloads in memory and selects session metadata.
+`PostToolUse` tool input and output are discarded. The app reads transcript
+bytes into memory to find the two fields above and then discards them. Finding a
 session's executable reads the process's argument block
 (`KERN_PROCARGS2`), which includes its command-line arguments; only the
 executable path is kept. Row titles show a session's name, and Claude
@@ -136,10 +137,12 @@ agent_needs_input)→waiting, Stop→done, StopFailure→error, SessionEnd→rem
 isn't blocked on you (Claude's own registry calls it `idle`), and a
 background task finishing must not flip the main session — Stop owns "done".
 
-Codex registers SessionStart/UserPromptSubmit/PermissionRequest/Stop/
-SessionEnd (same `hooks.json` schema as Claude's settings). All verified
-firing live against codex-cli 0.147.0. No StopFailure → no error state for
-Codex; the liveness sweep backstops removal for crashes.
+Codex registers `SessionStart`, `UserPromptSubmit`, `PermissionRequest`,
+`PostToolUse`, `Stop`, and `SessionEnd`. `PostToolUse` moves an existing
+waiting session back to working when a tool finishes, including after an
+approval handled by Codex's auto reviewer. After upgrading, use AgentDeck's
+hook installer to add and trust the new hook. Codex has no `StopFailure`,
+so it has no error state. The liveness sweep backstops removal for crashes.
 
 Sessions are removed when their agent exits (SessionEnd, or the sweep for
 crashed/closed terminals) — except on `/clear` and resume, where the process

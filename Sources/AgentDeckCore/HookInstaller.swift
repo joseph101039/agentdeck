@@ -44,13 +44,10 @@ public struct HookInstaller: Sendable {
         "SessionStart", "UserPromptSubmit", "PermissionRequest",
         "Notification", "Stop", "StopFailure", "SessionEnd",
     ]
-    /// Verified against codex-cli 0.145.0: SessionStart/UserPromptSubmit/
-    /// Stop/SessionEnd all fire (SessionEnd's timeout is clamped to 3s).
-    /// PermissionRequest is accepted without warning; firing not yet
-    /// observed (exec mode never prompts) — registered so interactive
-    /// approvals surface as "waiting" if/when codex emits it.
+    /// Codex lifecycle hooks, including PostToolUse to clear approval waits
+    /// after a tool finishes, even when the auto reviewer handled approval.
     public static let codexEvents = [
-        "SessionStart", "UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd",
+        "SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd",
     ]
 
     public static var defaultClaudeSettingsURL: URL {

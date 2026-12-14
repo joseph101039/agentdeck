@@ -73,6 +73,11 @@ struct EventMappingTests {
         #expect(!EventMapping.isBlockingNotification("auth_success"))
     }
 
+    @Test func postToolUseIsHandledOnlyByCodex() {
+        #expect(EventMapping.action(provider: .codex, event: "PostToolUse") == .resumeIfWaiting)
+        #expect(EventMapping.action(provider: .claude, event: "PostToolUse") == .ignore)
+    }
+
     @Test func unknownEventsIgnored() {
         #expect(EventMapping.action(provider: .claude, event: "PreToolUse") == .ignore)
         #expect(EventMapping.action(provider: .codex, event: "SomeFutureEvent") == .ignore)

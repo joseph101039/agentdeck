@@ -170,8 +170,7 @@ struct SessionListView: View {
             case .codexHooksMissing:
                 Text("No active agent sessions").font(.callout)
                 Text(
-                    "Codex hooks aren't installed — Codex sessions won't "
-                    + "appear. Click “Install hooks” to add them."
+                    "Codex hook setup is incomplete. Click “Install hooks” to update it."
                 )
                 .font(.caption).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
