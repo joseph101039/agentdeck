@@ -94,6 +94,10 @@ final class SessionsModel: ObservableObject {
     /// Live sessions by session id — the discovery source that makes rows
     /// appear for sessions the hooks never saw.
     private(set) var claudeLiveSessions: [String: ClaudeSessionRegistry.Entry] = [:]
+    /// Config-directory path → how many registry entries the last reload
+    /// read from it. Diagnostics only: it says which accounts' registries
+    /// were actually consulted.
+    private var claudeRegistryDirs: [String: Int] = [:]
     private var waitingTracker = WaitingTracker()
     private var didSeedWaitingBacklog = false
     private static let waitingMemoryKey = "waitingTrackerMemory"
@@ -338,13 +342,29 @@ final class SessionsModel: ObservableObject {
         // hides the row — discovery re-adds it — but it does throw away
         // the pane id and hook state, leaving a row that can't be clicked
         // to its terminal. Loading this first lets the sweep skip them.
-        claudeRegistry = ClaudeSessionRegistry.load()
-        claudeLiveSessions = ClaudeSessionRegistry.liveSessions()
+        //
+        // Registries are read per Claude config directory: the machine
+        // default plus every directory the snapshots recorded (a second
+        // Claude account runs under its own CLAUDE_CONFIG_DIR, and its
+        // registry lives there). One read feeds both views. The pipeline
+        // matches each snapshot only against its own directory's entries;
+        // the merged views below feed the consumers that look sessions up
+        // by id or pid, where a collision is practically impossible and a
+        // real one resolves by startedAt, then observedAt, then directory
+        // path (ClaudeSessionRegistry.mergedEntries and mergedLiveByPid,
+        // the same fold in winners).
+        let registries = ClaudeSessionRegistry.registries(forSnapshots: all)
+        claudeRegistry = ClaudeSessionRegistry.mergedEntries(registries.byDir)
+        claudeLiveSessions = ClaudeSessionRegistry.mergedEntries(registries.liveByDir)
+        claudeRegistryDirs = registries.byDir.mapValues(\.count)
         let confirmedLive = Set(claudeLiveSessions.keys)
-        let liveByPid = Dictionary(claudeLiveSessions.values.map { ($0.pid, $0) },
-                                   uniquingKeysWith: { a, b in
-                                       (a.observedAt ?? .distantPast) >= (b.observedAt ?? .distantPast) ? a : b
-                                   })
+        // pid-keyed live view for the sweep: two live sessions under two
+        // config directories can share a pid, and the collision must
+        // resolve by the SAME rule as the merged views above — startedAt,
+        // then observedAt, then directory path (mergedLiveByPid folds the
+        // per-directory live sets) — not by observedAt alone, which used to
+        // disagree with them and lean on dictionary iteration order
+        let liveByPid = ClaudeSessionRegistry.mergedLiveByPid(registries.liveByDir)
 
         var removed = Set<String>()
         if readOnly {
@@ -383,6 +403,8 @@ final class SessionsModel: ObservableObject {
             snapshots: all,
             registry: claudeRegistry,
             liveSessions: claudeLiveSessions,
+            registryByConfigDir: registries.byDir,
+            liveSessionsByConfigDir: registries.liveByDir,
             acks: acks,
             frozenOrder: frozenOrder,
             popoverVisible: popoverVisible,
@@ -776,6 +798,18 @@ final class SessionsModel: ObservableObject {
             "claude registry entries: \(claudeRegistry.count), "
                 + "codex threads: \(codexThreads.count)",
         ]
+        // which config directories the last reload actually read, and
+        // how many entries each contributed
+        let registryDirsSummary: String
+        if claudeRegistryDirs.isEmpty {
+            registryDirsSummary = "none"
+        } else {
+            registryDirsSummary = claudeRegistryDirs
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key): \($0.value) entries" }
+                .joined(separator: ", ")
+        }
+        lines.append("claude registries by config dir: \(registryDirsSummary)")
         if let problem = focusProblem { lines.append("last focus problem: \(problem)") }
         let logURL = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -1292,12 +1326,28 @@ extension SessionsModel {
 
     /// Running by the agent's own evidence, not by whether a row exists —
     /// a row can outlive its process (a pid-less snapshot is kept a day).
-    /// Claude: its registry names a live process for the session. Codex,
-    /// which has no registry: a snapshot whose pid is alive.
-    nonisolated static func isRunning(_ entry: WorkspaceEntry) -> Bool {
+    /// Claude: its registry names a live process for the session — in ANY
+    /// of the config directories the current snapshots name, the same
+    /// merged definition `runningKeys` uses, so a session under a second
+    /// account counts as running. The read is fresh, never copied before
+    /// the restore starts: the restore worker runs off-actor and its
+    /// `awaitBatch` waits for registry entries that appear only after a
+    /// launch, so a pre-restore copy would never see the sessions it is
+    /// waiting for. Codex, which has no registry: a snapshot whose pid is
+    /// alive.
+    ///
+    /// `claudeLive` lets a batch share ONE registry read (the restore
+    /// polling captures a `LiveCapture` per round and passes it to every
+    /// entry — fresh per round, one read per round); left nil, the default
+    /// for one-off callers, the read happens fresh per call.
+    nonisolated static func isRunning(
+        _ entry: WorkspaceEntry,
+        claudeLive: [String: ClaudeSessionRegistry.Entry]? = nil
+    ) -> Bool {
         switch entry.provider {
         case .claude:
-            return ClaudeSessionRegistry.liveSessions()[entry.sessionId] != nil
+            return (claudeLive ?? ClaudeSessionRegistry.mergedLiveSessions(
+                forSnapshots: SnapshotStore().loadAll()))[entry.sessionId] != nil
         case .codex:
             if let snapshot = SnapshotStore().load(key: entry.key), let pid = snapshot.agentPid,
                Liveness.pidIsTrustworthy(pid, forUpdatedAt: snapshot.updatedAt, provider: .codex) {
@@ -1374,7 +1424,8 @@ extension SessionsModel {
                 switch entry.provider {
                 case .claude:
                     return ClaudeTranscript.url(
-                        sessionId: entry.sessionId, projectPath: entry.cwd) != nil
+                        sessionId: entry.sessionId, projectPath: entry.cwd,
+                        projectsDirectory: WorkspaceRestore.claudeProjectsDirectory(for: entry)) != nil
                 case .codex:
                     // the display cache can be stale, so a miss in it is
                     // checked against the database itself
@@ -1445,7 +1496,21 @@ extension SessionsModel {
                 // mustn't hold up the rest
                 awaitBatch: { batch in
                     let deadline = Date().addingTimeInterval(10)
-                    while Date() < deadline, !batch.allSatisfy(SessionsModel.isRunning) {
+                    while Date() < deadline {
+                        // ONE read per polling round, shared by the whole
+                        // batch — every entry answers from the same capture
+                        // instead of re-reading snapshots and registries per
+                        // entry. The next round builds a fresh capture, so
+                        // "same definition, always fresh" holds per round.
+                        // A batch without Claude entries never reads the
+                        // Claude registries at all.
+                        let claudeLive = batch.contains(where: { $0.provider == .claude })
+                            ? ClaudeSessionRegistry.LiveCapture(
+                                forSnapshots: SnapshotStore().loadAll()).liveSessions
+                            : [:]
+                        if batch.allSatisfy({
+                            SessionsModel.isRunning($0, claudeLive: claudeLive)
+                        }) { break }
                         Thread.sleep(forTimeInterval: 0.5)
                     }
                 },
@@ -1491,12 +1556,20 @@ extension SessionsModel {
         // actually running is only known once its registry entry appears.
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
             Task.detached {
-                let notRunning = report.typed.filter { !SessionsModel.isRunning($0) }
-                // running, but stopped at a question in its tab
-                let live = ClaudeSessionRegistry.liveSessions()
+                // one capture, shared: the notRunning filter and the
+                // awaiting check answer from the same read
+                let capture = ClaudeSessionRegistry.LiveCapture(
+                    forSnapshots: SnapshotStore().loadAll())
+                let notRunning = report.typed.filter {
+                    !SessionsModel.isRunning($0, claudeLive: capture.liveSessions)
+                }
+                // running, but stopped at a question in its tab — the same
+                // merged-across-config-directories view isRunning uses, so
+                // a second account's session is recognized here too
                 let awaiting = report.typed.filter { entry in
                     entry.provider == .claude
-                        && (live[entry.sessionId]?.waitingFor?.lowercased().contains("dialog") ?? false)
+                        && (capture.liveSessions[entry.sessionId]?.waitingFor?
+                            .lowercased().contains("dialog") ?? false)
                 }
                 await MainActor.run { [weak self] in
                     guard let self else { return }

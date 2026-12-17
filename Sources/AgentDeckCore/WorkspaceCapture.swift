@@ -47,7 +47,12 @@ public enum WorkspaceCapture {
                 // 2.1.248 record no source at all, though they already
                 // generated names — so a missing source isn't a user's.
                 displayName: registry?.nameSource == "user" ? registry?.name : nil,
-                permissionMode: s.permissionMode, lastSeen: now
+                permissionMode: s.permissionMode,
+                // the account, resolved the way the registry lookup does
+                claudeConfigDir: s.claudeConfigDir.map {
+                    ClaudeSessionRegistry.configDirectoryPath(forConfigDir: $0)
+                },
+                lastSeen: now
             )
         case .codex:
             guard s.terminalSessionId != nil, !s.projectPath.isEmpty else { return nil }

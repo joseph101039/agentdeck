@@ -670,3 +670,70 @@ struct WorkspaceRestoreTests {
         #expect(message.hasPrefix("timed out"))
     }
 }
+
+/// A workspace remembers which Claude account (config directory) a session
+/// ran under, so restoring it resumes the conversation under that account.
+struct WorkspaceAccountTests {
+    let uuid = "0B6B5A5E-6C1B-4B6F-9C55-0B1F2E3D4C5A"
+
+    @Test func anOldWorkspaceFileWithoutTheFieldStillDecodes() throws {
+        let json = #"{"provider":"claude","sessionId":"s","cwd":"/tmp","lastSeen":0}"#
+        let e = try JSONDecoder().decode(WorkspaceEntry.self, from: Data(json.utf8))
+        #expect(e.claudeConfigDir == nil)
+    }
+
+    @Test func captureRecordsTheResolvedDirectoryForClaudeOnly() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        var claude = SessionSnapshot(provider: .claude, sessionId: uuid, projectPath: "/p",
+                                     state: .working, event: "UserPromptSubmit")
+        claude.terminalSessionId = "t1"
+        claude.claudeConfigDir = "~/.claude-acct-b"
+        let c = WorkspaceCapture.entry(for: claude, registry: nil, transcriptSessionKind: nil,
+                                       codexName: nil, terminal: .unknown, now: Date())
+        #expect(c?.claudeConfigDir == home + "/.claude-acct-b")
+        claude.claudeConfigDir = nil
+        let d = WorkspaceCapture.entry(for: claude, registry: nil, transcriptSessionKind: nil,
+                                       codexName: nil, terminal: .unknown, now: Date())
+        #expect(d?.claudeConfigDir == nil)
+        var codex = SessionSnapshot(provider: .codex, sessionId: uuid, projectPath: "/p",
+                                    state: .working, event: "UserPromptSubmit")
+        codex.terminalSessionId = "t2"
+        codex.claudeConfigDir = "/Users/x/.claude-acct-b"
+        let x = WorkspaceCapture.entry(for: codex, registry: nil, transcriptSessionKind: nil,
+                                       codexName: nil, terminal: .unknown, now: Date())
+        #expect(x?.claudeConfigDir == nil)
+    }
+
+    @Test func restoreResumesUnderTheRecordedAccount() {
+        let e = WorkspaceEntry(provider: .claude, sessionId: uuid, cwd: "/tmp",
+                               claudeConfigDir: "/Users/x/.claude acct'b", lastSeen: .distantPast)
+        #expect(WorkspaceRestore.commandLine(for: e)
+                == "cd -- '/tmp' && CLAUDE_CONFIG_DIR='/Users/x/.claude acct'\\''b' claude --resume \(uuid.lowercased())")
+        // no recorded account: the default one, as before
+        let d = WorkspaceEntry(provider: .claude, sessionId: uuid, cwd: "/tmp", lastSeen: .distantPast)
+        #expect(WorkspaceRestore.commandLine(for: d) == "cd -- '/tmp' && claude --resume \(uuid.lowercased())")
+        // a recorded value that is not a plain absolute path makes no command
+        for bad in ["relative/dir", "/a/../b", "/a\nb", ""] {
+            let b = WorkspaceEntry(provider: .claude, sessionId: uuid, cwd: "/tmp",
+                                   claudeConfigDir: bad, lastSeen: .distantPast)
+            #expect(WorkspaceRestore.commandLine(for: b) == nil, "\(bad.debugDescription)")
+        }
+    }
+
+    @Test func theConversationIsLookedUpUnderTheRecordedAccount() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ws-acct-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let proj = root.appendingPathComponent("projects/-tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        try Data().write(to: proj.appendingPathComponent("\(uuid).jsonl"))
+        let e = WorkspaceEntry(provider: .claude, sessionId: uuid, cwd: "/tmp",
+                               claudeConfigDir: root.path, lastSeen: .distantPast)
+        #expect(WorkspaceRestore.claudeProjectsDirectory(for: e).path
+                == root.appendingPathComponent("projects").path)
+        #expect(ClaudeTranscript.url(sessionId: uuid, projectPath: "/tmp",
+                                     projectsDirectory: WorkspaceRestore.claudeProjectsDirectory(for: e)) != nil)
+        let d = WorkspaceEntry(provider: .claude, sessionId: uuid, cwd: "/tmp", lastSeen: .distantPast)
+        #expect(WorkspaceRestore.claudeProjectsDirectory(for: d) == ClaudeTranscript.defaultProjectsDirectory)
+    }
+}

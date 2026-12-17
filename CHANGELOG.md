@@ -13,6 +13,12 @@
 - **`CLAUDE_CONFIG_DIR` is honoured** for session files, transcripts and
   the settings file AgentDeck edits, from the environment, the policy, or
   the user's own settings. It used to assume `~/.claude` everywhere.
+- **Every Claude account's session registry is read.** The hook records
+  `CLAUDE_CONFIG_DIR` on each snapshot, and the app reconciles Claude
+  sessions against the registry of every config directory the snapshots
+  name — not just `~/.claude` — so a second account's waits and blocks
+  resolve correctly. Snapshots written before this change carry no
+  directory and pick it up on their next hook event.
 - **A restore says why a session didn't start.** Claude asks whether to
   trust the home folder on every launch, so sessions in `~` always stop at
   that question after a restore; the follow-up message now names them and

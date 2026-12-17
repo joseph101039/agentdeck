@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Claude Code maintains a live registry of its own sessions, one JSON file
@@ -71,6 +72,150 @@ public enum ClaudeSessionRegistry {
         return ClaudeConfig.current.appendingPathComponent("sessions", isDirectory: true)
     }
 
+    /// The config-directory key a snapshot's registry entries are filed
+    /// under: its recorded `claudeConfigDir` (`~` expanded, standardized),
+    /// or the machine default when it has none — the same key
+    /// `registryDirectories(forSnapshots:)` produces, so a snapshot can
+    /// find its own directory's entries and only those.
+    public static func configDirectoryPath(
+        forConfigDir recorded: String?,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String {
+        if let recorded, let url = ClaudeConfig.absolute(recorded, home: home) {
+            return url.standardizedFileURL.path
+        }
+        return ClaudeConfig.current.standardizedFileURL.path
+    }
+
+    /// Every registry directory to read, keyed by config-directory path
+    /// (as `configDirectoryPath(forConfigDir:)` produces): the machine
+    /// default plus each distinct `claudeConfigDir` the snapshots name —
+    /// a second Claude account runs under its own `CLAUDE_CONFIG_DIR`,
+    /// and its registry lives there, where a default-only read never
+    /// looks. Values are the `sessions/` subdirectory to load from;
+    /// duplicates (e.g. "~/x" and "/cfg/x" under home "/cfg") resolve to
+    /// one entry.
+    ///
+    /// A snapshot-named directory is only collected when BOTH the config
+    /// directory (`isTrustedRegistryDirectory`) and the `sessions/`
+    /// subdirectory that is actually read (`isTrustedSessionsDirectory`)
+    /// pass; the machine default is always collected, trusted or not —
+    /// refusing to read ~/.claude would hide every default-account
+    /// session.
+    public static func registryDirectories(
+        forSnapshots snapshots: [SessionSnapshot],
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [String: URL] {
+        var directories: [String: URL] = [
+            ClaudeConfig.current.standardizedFileURL.path: defaultDirectory
+        ]
+        var candidates: [String: URL] = [:]
+        for snapshot in snapshots where snapshot.provider == .claude {
+            guard let recorded = snapshot.claudeConfigDir,
+                  let url = ClaudeConfig.absolute(recorded, home: home)
+            else { continue }
+            let key = url.standardizedFileURL.path
+            guard directories[key] == nil, candidates[key] == nil,
+                  isTrustedRegistryDirectory(url)
+            else { continue }
+            let sessions = url.appendingPathComponent("sessions", isDirectory: true)
+            // the config directory passing says nothing about what
+            // `sessions` IS: a symlink there points the read somewhere
+            // else entirely, and a group/other-writable one lets another
+            // account's process plant registry files
+            guard isTrustedSessionsDirectory(sessions) else { continue }
+            candidates[key] = sessions
+        }
+        // Bounded: every directory here is read on every reload, and
+        // claudeConfigDir is data written by a hook process, so a runaway
+        // or hostile set of values must not multiply the reads or pull in
+        // arbitrary paths. Eight is far more than any realistic number of
+        // Claude accounts; the lexicographic cut keeps the choice
+        // deterministic — the same snapshots always select the same
+        // eight, whatever order the snapshots arrive in.
+        for (key, url) in candidates.sorted(by: { $0.key < $1.key }).prefix(8) {
+            directories[key] = url
+        }
+        return directories
+    }
+
+    /// Whether a config directory can be trusted as a registry source: it
+    /// exists, is a directory, belongs to the current user, and is not
+    /// group/other-writable — a directory another account's process could
+    /// write would let that process plant registry files AgentDeck reads
+    /// as this user's session state.
+    static func isTrustedRegistryDirectory(_ url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attrs[.type] as? FileAttributeType == .typeDirectory,
+              let owner = (attrs[.ownerAccountID] as? NSNumber)?.int32Value,
+              let mode = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        else { return false }
+        guard owner == getuid() else { return false }
+        return mode & 0o022 == 0  // group (0o020) and other (0o002) write bits
+    }
+
+    /// Whether the `sessions/` subdirectory that is actually read can be
+    /// trusted, checked with lstat so a symlink never passes even when its
+    /// target is a perfectly owned directory: it must BE a real directory
+    /// (not a symlink, not a file), belong to the current user, and not be
+    /// group/other-writable — the same planting concern as
+    /// `isTrustedRegistryDirectory`, one level down.
+    static func isTrustedSessionsDirectory(_ url: URL) -> Bool {
+        var info = stat()
+        guard url.withUnsafeFileSystemRepresentation({ lstat($0, &info) }) == 0
+        else { return false }
+        let mode = info.st_mode
+        // S_IFDIR (0o040000); lstat means a symlink (0o120000) never
+        // matches, so "real directory" falls out of the same check
+        guard mode & mode_t(0o170000) == mode_t(0o040000) else { return false }
+        guard info.st_uid == uid_t(getuid()) else { return false }
+        return mode & mode_t(0o022) == 0  // group and other write bits
+    }
+
+    /// Whether `url` is a regular file, by lstat: a symlink — even one
+    /// pointing at a fine regular file — fails.
+    static func isRegularFile(_ url: URL) -> Bool {
+        var info = stat()
+        guard url.withUnsafeFileSystemRepresentation({ lstat($0, &info) }) == 0
+        else { return false }
+        // S_IFREG (0o100000)
+        return info.st_mode & mode_t(0o170000) == mode_t(0o100000)
+    }
+
+    /// The per-config-directory registry read as one unit: the directory
+    /// list is computed once and each directory's files are parsed once,
+    /// feeding both views. (Two separate calls used to walk the same
+    /// directories twice per reload.)
+    public struct ConfigDirRegistries: Sendable {
+        /// pid-keyed entries per config-directory path.
+        public let byDir: [String: [Int32: Entry]]
+        /// Liveness-checked live sessions per config-directory path.
+        public let liveByDir: [String: [String: Entry]]
+
+        public init(byDir: [String: [Int32: Entry]], liveByDir: [String: [String: Entry]]) {
+            self.byDir = byDir
+            self.liveByDir = liveByDir
+        }
+    }
+
+    /// Read every registry directory `registryDirectories` names, once
+    /// each, into both views keyed by config-directory path.
+    public static func registries(
+        forSnapshots snapshots: [SessionSnapshot],
+        probe: Liveness.ProcessProbe = .system,
+        slack: TimeInterval = 120,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> ConfigDirRegistries {
+        var byDir: [String: [Int32: Entry]] = [:]
+        var liveByDir: [String: [String: Entry]] = [:]
+        for (key, directory) in registryDirectories(forSnapshots: snapshots, home: home) {
+            let entries = load(from: directory)
+            byDir[key] = entries
+            liveByDir[key] = liveSessions(from: entries, probe: probe, slack: slack)
+        }
+        return ConfigDirRegistries(byDir: byDir, liveByDir: liveByDir)
+    }
+
     public static func parse(_ data: Data, fileModifiedAt: Date? = nil) -> Entry? {
         guard let object = try? JSONSerialization.jsonObject(with: data),
               let dict = object as? [String: Any],
@@ -103,6 +248,9 @@ public enum ClaudeSessionRegistry {
         ) else { return [:] }
         var entries: [Int32: Entry] = [:]
         for url in files where url.pathExtension == "json" {
+            // registry files are read as this user's session state: only
+            // regular files, never a symlink to whatever contents
+            guard isRegularFile(url) else { continue }
             guard let data = try? Data(contentsOf: url) else { continue }
             let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate
@@ -129,8 +277,20 @@ public enum ClaudeSessionRegistry {
         probe: Liveness.ProcessProbe = .system,
         slack: TimeInterval = 120
     ) -> [String: Entry] {
+        liveSessions(from: load(from: directory), probe: probe, slack: slack)
+    }
+
+    /// The live subset of already-loaded entries, keyed by session id.
+    /// Split out so a caller holding the entries (the per-directory
+    /// reload) doesn't re-read the directory's files to answer the
+    /// liveness question.
+    public static func liveSessions(
+        from entries: [Int32: Entry],
+        probe: Liveness.ProcessProbe = .system,
+        slack: TimeInterval = 120
+    ) -> [String: Entry] {
         var live: [String: Entry] = [:]
-        for entry in load(from: directory).values {
+        for entry in entries.values {
             guard isLive(entry, probe: probe, slack: slack) else { continue }
             // One session id can only have one live process. If two files
             // claim it, prefer the one that started later — the older is a
@@ -161,6 +321,121 @@ public enum ClaudeSessionRegistry {
               probe.isAgent(entry.pid, .claude) else { return false }
         guard let claimed = entry.startedAt else { return true }
         return started <= claimed.addingTimeInterval(slack)
+    }
+
+    /// The live sessions of every config directory the snapshots'
+    /// `claudeConfigDir` values name, merged into one set — the same
+    /// definition the deck's merged view uses, computed fresh from the
+    /// current snapshots and registry files. For callers that ask "is this
+    /// session running?" outside the reload path (the restore worker), and
+    /// must not answer from a copy taken before the sessions launched.
+    public static func mergedLiveSessions(
+        forSnapshots snapshots: [SessionSnapshot],
+        probe: Liveness.ProcessProbe = .system,
+        slack: TimeInterval = 120,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [String: Entry] {
+        mergedEntries(
+            registries(forSnapshots: snapshots, probe: probe, slack: slack, home: home).liveByDir
+        )
+    }
+
+    /// One polling round's registry view, for the restore worker's batch
+    /// waits: the snapshots and every config directory's registry are read
+    /// ONCE, and every entry of the batch answers from this one capture —
+    /// a batch of thirty costs one read per round, not thirty. A new
+    /// capture is built for the next round, so the definition stays
+    /// "same as the deck, always fresh" — per round.
+    public struct LiveCapture: Sendable {
+        public let liveSessions: [String: Entry]
+
+        public init(
+            forSnapshots snapshots: [SessionSnapshot],
+            probe: Liveness.ProcessProbe = .system,
+            slack: TimeInterval = 120,
+            home: URL = FileManager.default.homeDirectoryForCurrentUser
+        ) {
+            liveSessions = ClaudeSessionRegistry.mergedLiveSessions(
+                forSnapshots: snapshots, probe: probe, slack: slack, home: home
+            )
+        }
+
+        /// Whether THIS round's capture names the session's process.
+        public func isRunning(sessionId: String) -> Bool {
+            liveSessions[sessionId] != nil
+        }
+    }
+
+    /// Fold the per-config-directory views into one, for the consumers
+    /// that look a session up by id or pid without knowing which account
+    /// ran it. A key appearing under two directories (a pid reused between
+    /// two config directories, or — practically impossible for session
+    /// ids, which are UUIDs — the same id in two) resolves on the same
+    /// identity signal `liveSessions` uses within one directory — the
+    /// newer `startedAt` wins — then the newer `observedAt`, then the
+    /// lexicographically smaller config-directory path — so the answer
+    /// never depends on dictionary iteration order.
+    public static func mergedEntries<Key>(
+        _ sets: [String: [Key: Entry]]
+    ) -> [Key: Entry] {
+        winners(in: sets) { key, _ in key }
+    }
+
+    /// The same fold for the pid-keyed live view the sweep consumes
+    /// (`Liveness.keysToRemove`'s `liveByPid`). The merged VIEW is keyed by
+    /// session id, so two live sessions under two config directories can
+    /// still share a pid; the pid map must resolve that collision by the
+    /// SAME rule — `winsAcrossDirs`, startedAt → observedAt → directory
+    /// path — not by observedAt alone, which disagreed with the merged
+    /// view and leaned on dictionary iteration order on ties.
+    public static func mergedLiveByPid(
+        _ liveByDir: [String: [String: Entry]]
+    ) -> [Int32: Entry] {
+        winners(in: liveByDir) { _, entry in entry.pid }
+    }
+
+    /// The shared fold: for every merged key, keep the entry that
+    /// `winsAcrossDirs` prefers, whatever order the directory dictionary
+    /// iterates in. `keyOf` maps a set's dictionary key to the merged key
+    /// (the key itself for `mergedEntries`, `entry.pid` for
+    /// `mergedLiveByPid`).
+    static func winners<MergedKey, SetKey>(
+        in sets: [String: [SetKey: Entry]],
+        keyOf: (SetKey, Entry) -> MergedKey
+    ) -> [MergedKey: Entry] {
+        var merged: [MergedKey: Entry] = [:]
+        var winnerDirs: [MergedKey: String] = [:]
+        for (dirKey, set) in sets {
+            for (key, entry) in set {
+                let mergedKey = keyOf(key, entry)
+                guard let current = merged[mergedKey],
+                      let currentDir = winnerDirs[mergedKey],
+                      !winsAcrossDirs(entry, over: current, from: dirKey, than: currentDir)
+                else {
+                    merged[mergedKey] = entry
+                    winnerDirs[mergedKey] = dirKey
+                    continue
+                }
+            }
+        }
+        return merged
+    }
+
+    /// The cross-directory tie-break: newer `startedAt` wins; tie → newer
+    /// `observedAt`; tie → the lexicographically smaller config-directory
+    /// path, which makes the result deterministic whatever order the
+    /// directory dictionary iterates in.
+    static func winsAcrossDirs(
+        _ candidate: Entry, over current: Entry,
+        from candidateDir: String, than currentDir: String
+    ) -> Bool {
+        let candidateStart = candidate.startedAt ?? .distantPast
+        let currentStart = current.startedAt ?? .distantPast
+        if candidateStart != currentStart { return candidateStart > currentStart }
+        let candidateSeen = candidate.observedAt ?? .distantPast
+        let currentSeen = current.observedAt ?? .distantPast
+        if candidateSeen != currentSeen { return candidateSeen > currentSeen }
+        return candidateDir < currentDir
     }
 }
 
@@ -198,7 +473,8 @@ public enum StateReconciler {
     /// - `.done` / `.error`: neither can be inferred from a status. They are
     ///   hook-only facts, and guessing them would fake a completion.
     public static func discoveredSnapshot(
-        from entry: ClaudeSessionRegistry.Entry
+        from entry: ClaudeSessionRegistry.Entry,
+        claudeConfigDir: String? = nil
     ) -> SessionSnapshot {
         SessionSnapshot(
             provider: .claude,
@@ -214,7 +490,10 @@ public enum StateReconciler {
             agentPid: entry.pid,
             permissionMode: nil,
             model: nil,
-            effort: nil
+            effort: nil,
+            // the config directory the entry was read from, so live.json
+            // can name the account whose registry produced the row
+            claudeConfigDir: claudeConfigDir
         )
     }
 

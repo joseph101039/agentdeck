@@ -64,7 +64,8 @@ final class SnapshotStoreTests {
             model: "gpt-6-astra",
             modelObservedAt: observed,
             effort: "high",
-            errorKind: "rate_limit"
+            errorKind: "rate_limit",
+            claudeConfigDir: "/Users/x/.claude-acct-b"
         )
         try store.write(snap)
         let loaded = try #require(store.load(key: snap.key))
@@ -84,6 +85,7 @@ final class SnapshotStoreTests {
         #expect(loaded.modelObservedAt != nil, "modelObservedAt was silently dropped on write")
         #expect(abs((loaded.modelObservedAt ?? .distantPast)
             .timeIntervalSince(observed)) < 1.0)
+        #expect(loaded.claudeConfigDir == "/Users/x/.claude-acct-b")
 
         // and the field must actually reach the on-disk JSON, not just
         // survive an in-memory copy
@@ -92,6 +94,33 @@ final class SnapshotStoreTests {
         ) as? [String: Any]
         #expect(raw?["modelObservedAt"] != nil)
         #expect(raw?["errorKind"] as? String == "rate_limit")
+        #expect(raw?["claudeConfigDir"] as? String == "/Users/x/.claude-acct-b")
+    }
+
+    @Test func oldSnapshotJsonWithoutConfigDirStillDecodes() throws {
+        // schema-2 JSON written before the field existed: a missing
+        // `claudeConfigDir` must decode to nil, not fail the whole file
+        // (which loadAll would then skip and the sweep would delete)
+        let json = """
+        {"schemaVersion":2,"provider":"claude","sessionId":"old","projectPath":"/p",
+         "state":"waiting","event":"Notification","updatedAt":"2026-12-17T00:00:00.000Z",
+         "notificationType":"permission_prompt","model":"claude-opus-5"}
+        """
+        // the store creates its directory on first write; a raw fixture
+        // file needs it to exist already
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: dir.appendingPathComponent("claude-old.json"))
+        let snap = try #require(store.load(key: "claude-old"))
+        #expect(snap.claudeConfigDir == nil)
+        #expect(snap.state == .waiting)
+        #expect(snap.notificationType == "permission_prompt")
+        #expect(snap.model == "claude-opus-5")
+        // writing it back must not invent the field either
+        try store.write(snap)
+        let raw = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: store.url(forKey: snap.key))
+        ) as? [String: Any]
+        #expect(raw?["claudeConfigDir"] == nil)
     }
 
     @Test func removeDeletesFile() throws {

@@ -52,6 +52,16 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     /// StopFailure classification: "rate_limit", "billing_error", …
     public var errorKind: String?
 
+    /// The Claude config directory the session's hooks ran under, from
+    /// `CLAUDE_CONFIG_DIR` in the hook's environment. A second Claude
+    /// account keeps its session registry under its own config directory,
+    /// and AgentDeck — started by launchd, without the shell's environment
+    /// — would otherwise only ever read the default one. Nil when the
+    /// session never recorded one (default directory) or the provider has
+    /// no registry (Codex). Absent from snapshots written before this
+    /// field existed; decodes to nil.
+    public var claudeConfigDir: String?
+
     public init(
         schemaVersion: Int = SessionSnapshot.currentSchemaVersion,
         provider: Provider,
@@ -67,7 +77,8 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         model: String? = nil,
         modelObservedAt: Date? = nil,
         effort: String? = nil,
-        errorKind: String? = nil
+        errorKind: String? = nil,
+        claudeConfigDir: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.provider = provider
@@ -84,6 +95,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         self.modelObservedAt = modelObservedAt
         self.effort = effort
         self.errorKind = errorKind
+        self.claudeConfigDir = claudeConfigDir
     }
 
     public var key: String { "\(provider.rawValue)-\(sessionId)" }
@@ -112,6 +124,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         case schemaVersion, provider, sessionId, projectPath, state, event
         case updatedAt, terminalSessionId, agentPid, notificationType
         case permissionMode, model, modelObservedAt, effort, errorKind
+        case claudeConfigDir
     }
 
     public init(from decoder: any Decoder) throws {
@@ -131,5 +144,6 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         modelObservedAt = try c.decodeIfPresent(Date.self, forKey: .modelObservedAt)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         errorKind = try c.decodeIfPresent(String.self, forKey: .errorKind)
+        claudeConfigDir = try c.decodeIfPresent(String.self, forKey: .claudeConfigDir)
     }
 }

@@ -37,13 +37,22 @@ public struct LiveSession: Codable, Equatable, Sendable {
     /// the session's project. The daemon outlives every client, so this —
     /// not `running` — is what says the user still has the session open.
     public var clientAttached: Bool
+    /// Claude only: the config directory whose registry produced this
+    /// row's facts (`CLAUDE_CONFIG_DIR` of the session's hooks), so a
+    /// consumer verifying identity against the registry reads the right
+    /// account's one. Emitted ONLY when the snapshot carries a value —
+    /// unlike the other optionals, which encode as explicit nulls — so
+    /// "absent" and "present" are the two states a reader sees. Nil for
+    /// Codex rows and for Claude rows the hooks never tagged.
+    public var claudeConfigDir: String?
 
     public init(
         key: String, provider: Provider, sessionId: String, state: SessionState,
         event: String, updatedAt: Date, projectPath: String, agentPid: Int32?,
         name: String?, model: String?, waitingReason: String?, discovered: Bool,
         background: Bool, parentSessionId: String?, running: Bool,
-        processStartedAt: Date?, sharedProcess: Bool, clientAttached: Bool = false
+        processStartedAt: Date?, sharedProcess: Bool, clientAttached: Bool = false,
+        claudeConfigDir: String? = nil
     ) {
         self.key = key
         self.provider = provider
@@ -63,12 +72,14 @@ public struct LiveSession: Codable, Equatable, Sendable {
         self.processStartedAt = processStartedAt
         self.sharedProcess = sharedProcess
         self.clientAttached = clientAttached
+        self.claudeConfigDir = claudeConfigDir
     }
 
     private enum CodingKeys: String, CodingKey {
         case key, provider, sessionId, state, event, updatedAt, projectPath
         case agentPid, name, model, waitingReason, discovered, background
         case parentSessionId, running, processStartedAt, sharedProcess, clientAttached
+        case claudeConfigDir
     }
 
     // Written by hand so absent values are emitted as explicit nulls. The
@@ -95,6 +106,12 @@ public struct LiveSession: Codable, Equatable, Sendable {
         try c.encode(processStartedAt, forKey: .processStartedAt)
         try c.encode(sharedProcess, forKey: .sharedProcess)
         try c.encode(clientAttached, forKey: .clientAttached)
+        // the one field NOT encoded as an explicit null: its presence
+        // tells a consumer to read this row's registry from a second
+        // account's config directory; absence means the default one
+        if let claudeConfigDir {
+            try c.encode(claudeConfigDir, forKey: .claudeConfigDir)
+        }
     }
 }
 
@@ -203,7 +220,13 @@ public enum LiveExport {
                 running: facts.running,
                 processStartedAt: facts.startedAt,
                 sharedProcess: facts.shared,
-                clientAttached: facts.clientAttached
+                clientAttached: facts.clientAttached,
+                // the path the app itself matched the registry under (a
+                // tilde or relative value resolved), so a reader that only
+                // accepts absolute paths sees the same directory
+                claudeConfigDir: row.provider == .claude
+                    ? row.claudeConfigDir.map { ClaudeSessionRegistry.configDirectoryPath(forConfigDir: $0) }
+                    : nil
             )
         }
         return LiveFeed(generatedAt: now, appPid: appPid, sessions: sessions)

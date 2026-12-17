@@ -21,18 +21,25 @@ public struct WorkspaceEntry: Codable, Equatable, Sendable {
     /// session doesn't come back prompting on every tool call. Validated
     /// against an allow-list when a command is built, never passed raw.
     public var permissionMode: String?
+    /// Claude only: the config directory (account) the session ran under,
+    /// as an absolute path, so a restore resumes it under the same account.
+    /// Nil for the default account and for files written before this
+    /// field existed.
+    public var claudeConfigDir: String?
     /// Last time the session was seen running.
     public var lastSeen: Date
 
     public init(
         provider: Provider, sessionId: String, cwd: String,
-        displayName: String? = nil, permissionMode: String? = nil, lastSeen: Date
+        displayName: String? = nil, permissionMode: String? = nil,
+        claudeConfigDir: String? = nil, lastSeen: Date
     ) {
         self.provider = provider
         self.sessionId = sessionId
         self.cwd = cwd
         self.displayName = displayName
         self.permissionMode = permissionMode
+        self.claudeConfigDir = claudeConfigDir
         self.lastSeen = lastSeen
     }
 

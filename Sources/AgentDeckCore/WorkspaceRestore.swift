@@ -167,7 +167,16 @@ public enum WorkspaceRestore {
         let cd = "cd -- \(shellQuote(entry.cwd))"
         switch entry.provider {
         case .claude:
-            var line = "\(cd) && claude --resume \(id)"
+            // a recorded account is resumed under that account; the
+            // directory is free text from the manifest, so it must be a
+            // plain absolute path (no `..`) and is shell-quoted
+            var account = ""
+            if let dir = entry.claudeConfigDir {
+                guard isTypeableDirectory(dir),
+                      !dir.split(separator: "/").contains("..") else { return nil }
+                account = "CLAUDE_CONFIG_DIR=\(shellQuote(dir)) "
+            }
+            var line = "\(cd) && \(account)claude --resume \(id)"
             if let mode = entry.permissionMode, claudePermissionModes.contains(mode),
                !refusedPermissionModes.contains(mode) {
                 line += " --permission-mode \(mode)"
@@ -179,6 +188,16 @@ public enum WorkspaceRestore {
             // and guessing wrong in the permissive direction is worse.
             return "\(cd) && codex resume \(id)"
         }
+    }
+
+    /// Where a Claude entry's transcripts live: its recorded account's
+    /// projects directory, or the default one.
+    public static func claudeProjectsDirectory(for entry: WorkspaceEntry) -> URL {
+        guard let dir = entry.claudeConfigDir, isTypeableDirectory(dir) else {
+            return ClaudeTranscript.defaultProjectsDirectory
+        }
+        return URL(fileURLWithPath: dir, isDirectory: true)
+            .appendingPathComponent("projects", isDirectory: true)
     }
 
     /// POSIX single-quoting: everything literal, `'` written as `'\''`.

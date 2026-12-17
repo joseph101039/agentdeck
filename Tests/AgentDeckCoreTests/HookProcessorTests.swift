@@ -320,6 +320,112 @@ final class HookProcessorTests {
         #expect(!FileManager.default.fileExists(atPath: store.url(forKey: "codex-unknown").path))
     }
 
+    @Test func claudeConfigDirRecordedFromEnvironmentForClaudeOnly() {
+        // a second Claude account runs its hooks with CLAUDE_CONFIG_DIR
+        // pointed at its own config directory; its registry lives under
+        // that directory, so the snapshot must carry which one produced it
+        _ = process(.claude, [
+            "hook_event_name": "SessionStart", "session_id": "acct-b", "cwd": "/p",
+        ], env: ["CLAUDE_CONFIG_DIR": "/Users/x/.claude-acct-b"])
+        #expect(store.load(key: "claude-acct-b")?.claudeConfigDir == "/Users/x/.claude-acct-b")
+
+        // codex has no registry: never record one, even with the variable set
+        _ = process(.codex, [
+            "hook_event_name": "SessionStart", "session_id": "cx", "cwd": "/p",
+        ], env: ["CLAUDE_CONFIG_DIR": "/Users/x/.claude-acct-b"])
+        #expect(store.load(key: "codex-cx")?.claudeConfigDir == nil)
+
+        // claude without the variable records nothing
+        _ = process(.claude, [
+            "hook_event_name": "SessionStart", "session_id": "plain", "cwd": "/p",
+        ])
+        #expect(store.load(key: "claude-plain")?.claudeConfigDir == nil)
+
+        // an empty value is not a value
+        _ = process(.claude, [
+            "hook_event_name": "SessionStart", "session_id": "empty", "cwd": "/p",
+        ], env: ["CLAUDE_CONFIG_DIR": "   "])
+        #expect(store.load(key: "claude-empty")?.claudeConfigDir == nil)
+    }
+
+    @Test func claudeConfigDirSurvivesLaterEventsWithoutTheVariable() {
+        _ = process(.claude, [
+            "hook_event_name": "SessionStart", "session_id": "keep-dir", "cwd": "/p",
+        ], env: ["CLAUDE_CONFIG_DIR": "/Users/x/.claude-acct-b"])
+        // later events arrive without the variable (e.g. Notification)
+        _ = process(.claude, [
+            "hook_event_name": "Notification", "session_id": "keep-dir",
+            "notification_type": "permission_prompt",
+        ])
+        let snap = store.load(key: "claude-keep-dir")
+        #expect(snap?.state == .waiting)
+        #expect(snap?.claudeConfigDir == "/Users/x/.claude-acct-b",
+                "the directory must not be lost on events that omit it")
+    }
+
+    @Test func sessionStartWithoutTheVariableDoesNotInheritAStaleConfigDir() {
+        // account B's process records its directory on SessionStart
+        _ = process(.claude, [
+            "hook_event_name": "SessionStart", "session_id": "acct-b", "cwd": "/p",
+        ], env: ["CLAUDE_CONFIG_DIR": "/Users/x/.claude-acct-b"])
+        #expect(store.load(key: "claude-acct-b")?.claudeConfigDir == "/Users/x/.claude-acct-b")
+        // the same conversation resumes under the DEFAULT account — a new
+        // process, a new SessionStart, no variable. Both accounts share
+        // the projects directory through symlinks, so the session id comes
+        // back; inheriting the old directory would send the registry
+        // lookup to the account that no longer runs it.
+        _ = process(.claude, [
+            "hook_event_name": "SessionStart", "session_id": "acct-b", "cwd": "/p",
+        ])
+        #expect(store.load(key: "claude-acct-b")?.claudeConfigDir == nil)
+        // non-SessionStart events still carry it forward
+        _ = process(.claude, [
+            "hook_event_name": "SessionStart", "session_id": "carry", "cwd": "/p",
+        ], env: ["CLAUDE_CONFIG_DIR": "/cfg/b"])
+        _ = process(.claude, [
+            "hook_event_name": "Notification", "session_id": "carry",
+            "notification_type": "permission_prompt",
+        ])
+        #expect(store.load(key: "claude-carry")?.claudeConfigDir == "/cfg/b")
+    }
+
+    @Test func compactSessionStartKeepsTheConfigDir() {
+        // compact fires in the SAME process continuing the same
+        // conversation — not a new process — so the environment the process
+        // started with still stands and the recorded directory must survive
+        // even though this payload carries no CLAUDE_CONFIG_DIR. (/clear
+        // starts a new session id, so it never finds an earlier snapshot.)
+        for source in ["compact"] {
+            let id = "keep-\(source)"
+            _ = process(.claude, [
+                "hook_event_name": "SessionStart", "session_id": id, "cwd": "/p",
+            ], env: ["CLAUDE_CONFIG_DIR": "/cfg/b"])
+            _ = process(.claude, [
+                "hook_event_name": "SessionStart", "session_id": id, "cwd": "/p",
+                "source": source,
+            ])
+            #expect(store.load(key: "claude-\(id)")?.claudeConfigDir == "/cfg/b",
+                    "source=\(source) continues the same process")
+        }
+    }
+
+    @Test func startupAndResumeSessionStartsClearTheConfigDir() {
+        // startup and resume are process boundaries: the directory of the
+        // process that no longer runs the session must not be inherited
+        for source in ["startup", "resume"] {
+            let id = "clear-\(source)"
+            _ = process(.claude, [
+                "hook_event_name": "SessionStart", "session_id": id, "cwd": "/p",
+            ], env: ["CLAUDE_CONFIG_DIR": "/cfg/b"])
+            _ = process(.claude, [
+                "hook_event_name": "SessionStart", "session_id": id, "cwd": "/p",
+                "source": source,
+            ])
+            #expect(store.load(key: "claude-\(id)")?.claudeConfigDir == nil,
+                    "source=\(source) is a new process")
+        }
+    }
+
     @Test func codexLifecycleFixture() {
         // shape recorded from codex-cli 0.145.0 (session_id, turn_id, model…)
         let base: [String: Any] = [

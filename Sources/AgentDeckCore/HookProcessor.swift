@@ -87,6 +87,46 @@ public enum HookProcessor {
                 // session that a concurrent SessionEnd hook just removed
                 if event == "Stop" && existing == nil { return .ignore }
                 let terminal = environment["ITERM_SESSION_ID"] ?? existing?.terminalSessionId
+                // A second Claude account runs its hooks with
+                // CLAUDE_CONFIG_DIR pointed at its own config directory,
+                // whose session registry AgentDeck would otherwise never
+                // read. Only the claude provider has a registry, so only
+                // it ever records one.
+                let configDir: String?
+                if provider == .claude,
+                   let dir = environment["CLAUDE_CONFIG_DIR"]?
+                       .trimmingCharacters(in: .whitespaces),
+                   !dir.isEmpty {
+                    configDir = dir
+                } else if event == "SessionStart" {
+                    // SessionStart is a process boundary: the same
+                    // conversation can come back under the OTHER account
+                    // (both accounts' projects directories are the same
+                    // through symlinks, and the session id survives a
+                    // resume), so carrying the old value forward would
+                    // send the registry lookup to the account that no
+                    // longer runs it. The new process's environment is
+                    // the only authority; no variable means default.
+                    //
+                    // EXCEPT compact: it fires in the SAME process
+                    // continuing the same conversation, so the process
+                    // environment still stands and the recorded directory
+                    // carries forward. (/clear starts a NEW session id in
+                    // the same process: there is no earlier snapshot to
+                    // carry from, and its hooks report the process
+                    // environment like any start.) Any other or absent
+                    // source is a new process — clear.
+                    let source = (payload["source"] as? String)?.lowercased()
+                    if source == "compact" {
+                        configDir = existing?.claudeConfigDir
+                    } else {
+                        configDir = nil
+                    }
+                } else {
+                    // later events of the same process carry it forward,
+                    // like the terminal id above
+                    configDir = existing?.claudeConfigDir
+                }
                 // cwd fallback chain ends at the short session id so a
                 // Notification-before-SessionStart can't render a blank row
                 let cwd = (payload["cwd"] as? String) ?? existing?.projectPath ?? ""
@@ -112,7 +152,8 @@ public enum HookProcessor {
                     // look newly observed
                     modelObservedAt: meta.model != nil ? now : existing?.modelObservedAt,
                     effort: meta.effort ?? existing?.effort,
-                    errorKind: state == .error ? (kept != nil ? kept?.errorKind : meta.errorKind) : nil
+                    errorKind: state == .error ? (kept != nil ? kept?.errorKind : meta.errorKind) : nil,
+                    claudeConfigDir: configDir
                 )
                 try? store.write(snapshot)
             }

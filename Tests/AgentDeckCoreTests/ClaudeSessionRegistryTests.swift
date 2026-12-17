@@ -114,6 +114,426 @@ struct ClaudeSessionRegistryTests {
         #expect(ClaudeSessionRegistry.load(
             from: URL(fileURLWithPath: "/nonexistent/sessions")).isEmpty)
     }
+
+    // MARK: - per-config-directory registries (a second Claude account)
+
+    @Test func configDirectoryPathExpandsTildeAndFallsBackToDefault() {
+        let home = URL(fileURLWithPath: "/Users/fake")
+        #expect(ClaudeSessionRegistry.configDirectoryPath(forConfigDir: "~/acct", home: home)
+                == "/Users/fake/acct")
+        #expect(ClaudeSessionRegistry.configDirectoryPath(forConfigDir: "/abs/dir", home: home)
+                == "/abs/dir")
+        // relative paths aren't valid config dirs, and an absent one means
+        // the machine default — both resolve to the same key
+        #expect(ClaudeSessionRegistry.configDirectoryPath(forConfigDir: "rel/dir", home: home)
+                == ClaudeSessionRegistry.configDirectoryPath(forConfigDir: nil, home: home))
+    }
+
+    func configSnapshot(_ configDir: String?) -> SessionSnapshot {
+        SessionSnapshot(
+            provider: .claude, sessionId: "s", projectPath: "/p",
+            state: .ready, event: "x", claudeConfigDir: configDir
+        )
+    }
+
+    /// A fresh temp directory to build config-dir fixtures in.
+    func tempRoot(_ name: String) -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agentdeck-\(name)-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test func registryDirectoriesCoverDefaultAndEveryDistinctSnapshotDir() throws {
+        let home = tempRoot("cfgdir")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let acctB = home.appendingPathComponent("acct-b")
+        let acctB2 = home.appendingPathComponent("cfg/acct-b2")
+        for dir in [acctB, acctB2] {
+            // the read happens in <dir>/sessions, so a usable fixture
+            // needs that subdirectory to exist
+            try FileManager.default.createDirectory(
+                at: dir.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+        }
+
+        let dirs = ClaudeSessionRegistry.registryDirectories(forSnapshots: [
+            configSnapshot(acctB.path),
+            configSnapshot("~/cfg/acct-b2"),  // ~ expands against home
+            configSnapshot(nil),
+        ], home: home)
+
+        #expect(dirs[acctB.path]?.path == acctB.appendingPathComponent("sessions").path)
+        let tildeKey = ClaudeSessionRegistry.configDirectoryPath(
+            forConfigDir: "~/cfg/acct-b2", home: home)
+        #expect(dirs[tildeKey]?.path == acctB2.appendingPathComponent("sessions").path)
+        // the machine default is always read, keyed by its resolved config dir
+        #expect(dirs[ClaudeSessionRegistry.configDirectoryPath(forConfigDir: nil, home: home)]
+                != nil)
+    }
+
+    @Test func duplicateConfigDirsResolveToOneEntry() throws {
+        let home = tempRoot("cfgdup")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let x = home.appendingPathComponent("cfg/x")
+        try FileManager.default.createDirectory(
+            at: x.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+        // "<home>/cfg/x" and "~/cfg/x" (home = <home>) name the same
+        // directory: read once
+        let dirs = ClaudeSessionRegistry.registryDirectories(forSnapshots: [
+            configSnapshot(x.path), configSnapshot("~/cfg/x"),
+        ], home: home)
+        #expect(dirs[x.path]?.path == x.appendingPathComponent("sessions").path)
+        // the default plus that one directory — no duplicate key
+        #expect(dirs.count == 2)
+    }
+
+    @Test func untrustedConfigDirectoriesAreSkipped() throws {
+        let root = tempRoot("cfgtrust")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let good = root.appendingPathComponent("good")
+        let worldWritable = root.appendingPathComponent("world")
+        let missing = root.appendingPathComponent("missing")  // never created
+        let notADirectory = root.appendingPathComponent("a-file")
+        try FileManager.default.createDirectory(
+            at: good.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                              ofItemAtPath: good.path)
+        try FileManager.default.createDirectory(at: worldWritable, withIntermediateDirectories: true)
+        // a group/other-writable directory lets another user's process
+        // plant registry files AgentDeck would read as this user's state
+        try FileManager.default.setAttributes([.posixPermissions: 0o777],
+                                              ofItemAtPath: worldWritable.path)
+        // a regular file is not a config directory, however it is owned
+        try Data("x".utf8).write(to: notADirectory)
+        let dirs = ClaudeSessionRegistry.registryDirectories(forSnapshots: [
+            configSnapshot(good.path),
+            configSnapshot(worldWritable.path),
+            configSnapshot(missing.path),
+            configSnapshot(notADirectory.path),
+        ])
+        #expect(dirs[good.path] != nil)
+        #expect(dirs[worldWritable.path] == nil, "world-writable directory skipped")
+        #expect(dirs[missing.path] == nil, "nonexistent directory skipped")
+        #expect(dirs[notADirectory.path] == nil, "a regular file is not a directory")
+        // the owner check needs root to exercise; mode and existence cover
+        // the rest of the gate here
+    }
+
+    @Test func atMostEightNonDefaultDirectoriesAreRead() throws {
+        let root = tempRoot("cfgcap")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var snapshots: [SessionSnapshot] = []
+        for i in 0..<10 {
+            let dir = root.appendingPathComponent(String(format: "acct-%02d", i))
+            try FileManager.default.createDirectory(
+                at: dir.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                  ofItemAtPath: dir.path)
+            snapshots.append(configSnapshot(dir.path))
+        }
+        let dirs = ClaudeSessionRegistry.registryDirectories(forSnapshots: snapshots)
+        // the lexicographic cut keeps the choice deterministic: acct-00…07
+        for i in 0..<10 {
+            let dir = root.appendingPathComponent(String(format: "acct-%02d", i))
+            #expect((dirs[dir.path] != nil) == (i < 8),
+                    "acct-\(i) is \(i < 8 ? "in" : "out of") the cap")
+        }
+    }
+
+    @Test func codexSnapshotsNeverContributeConfigDirectories() throws {
+        let root = tempRoot("cfgcodex")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let acctB = root.appendingPathComponent("acct-b")
+        try FileManager.default.createDirectory(at: acctB, withIntermediateDirectories: true)
+        var codex = configSnapshot(acctB.path)
+        codex.provider = .codex
+        let dirs = ClaudeSessionRegistry.registryDirectories(forSnapshots: [codex])
+        #expect(dirs.count == 1, "only the machine default")
+        #expect(dirs[ClaudeSessionRegistry.configDirectoryPath(forConfigDir: nil)] != nil)
+    }
+
+    @Test func registriesCoverEveryConfigDirectory() throws {
+        let root = tempRoot("multireg")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dirA = root.appendingPathComponent("acct-a")
+        let dirB = root.appendingPathComponent("acct-b")
+        for dir in [dirA, dirB] {
+            try FileManager.default.createDirectory(
+                at: dir.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+        }
+        let started = Date(timeIntervalSince1970: 1_000_000)
+        let ms = started.timeIntervalSince1970 * 1000
+        try Data("""
+        {"pid":101,"sessionId":"sess-a","status":"busy","cwd":"/a","startedAt":\(ms)}
+        """.utf8).write(to: dirA.appendingPathComponent("sessions/101.json"))
+        try Data("""
+        {"pid":202,"sessionId":"sess-b","status":"waiting",
+         "waitingFor":"permission prompt","cwd":"/b","startedAt":\(ms)}
+        """.utf8).write(to: dirB.appendingPathComponent("sessions/202.json"))
+
+        let snapshots = [
+            SessionSnapshot(provider: .claude, sessionId: "sess-a", projectPath: "/p",
+                            state: .working, event: "x", claudeConfigDir: dirA.path),
+            SessionSnapshot(provider: .claude, sessionId: "sess-b", projectPath: "/p",
+                            state: .working, event: "x", claudeConfigDir: dirB.path),
+        ]
+        let keyA = ClaudeSessionRegistry.configDirectoryPath(forConfigDir: dirA.path)
+        let keyB = ClaudeSessionRegistry.configDirectoryPath(forConfigDir: dirB.path)
+        let probe = Liveness.ProcessProbe { pid in pid == 101 || pid == 202 ? started : nil }
+
+        // one call feeds both views: the directory list is computed once
+        // and each directory's files are parsed once
+        let registries = ClaudeSessionRegistry.registries(forSnapshots: snapshots, probe: probe)
+        #expect(registries.byDir[keyA]?[101]?.sessionId == "sess-a")
+        #expect(registries.byDir[keyB]?[202]?.status == "waiting")
+        #expect(registries.byDir[keyA]?[202] == nil, "entries stay under their own directory")
+        #expect(registries.liveByDir[keyA]?["sess-a"]?.pid == 101)
+        #expect(registries.liveByDir[keyB]?["sess-b"]?.waitingFor == "permission prompt")
+        #expect(registries.liveByDir[keyA]?["sess-b"] == nil)
+    }
+
+    @Test func mergedLiveSessionsCoverEveryConfigDirectory() throws {
+        // the restore-path question ("is this session running?") asks the
+        // same merged-across-directories question the deck does
+        let root = tempRoot("mergedlive")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dirA = root.appendingPathComponent("acct-a")
+        let dirB = root.appendingPathComponent("acct-b")
+        for dir in [dirA, dirB] {
+            try FileManager.default.createDirectory(
+                at: dir.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+        }
+        let started = Date(timeIntervalSince1970: 1_000_000)
+        let ms = started.timeIntervalSince1970 * 1000
+        try Data("""
+        {"pid":101,"sessionId":"sess-a","status":"busy","startedAt":\(ms)}
+        """.utf8).write(to: dirA.appendingPathComponent("sessions/101.json"))
+        try Data("""
+        {"pid":202,"sessionId":"sess-b","status":"waiting","startedAt":\(ms)}
+        """.utf8).write(to: dirB.appendingPathComponent("sessions/202.json"))
+        let snapshots = [
+            SessionSnapshot(provider: .claude, sessionId: "sess-a", projectPath: "/p",
+                            state: .working, event: "x", claudeConfigDir: dirA.path),
+            SessionSnapshot(provider: .claude, sessionId: "sess-b", projectPath: "/p",
+                            state: .working, event: "x", claudeConfigDir: dirB.path),
+        ]
+        let live = ClaudeSessionRegistry.mergedLiveSessions(
+            forSnapshots: snapshots,
+            probe: Liveness.ProcessProbe { pid in pid == 101 || pid == 202 ? started : nil })
+        #expect(live["sess-a"]?.pid == 101)
+        #expect(live["sess-b"]?.pid == 202)
+        // nothing live under a probe that sees no process
+        #expect(ClaudeSessionRegistry.mergedLiveSessions(
+            forSnapshots: snapshots,
+            probe: Liveness.ProcessProbe { _ in nil }).isEmpty)
+    }
+
+    // MARK: - the sessions subdirectory itself (M3)
+
+    @Test func sessionsSubdirectoryMustBeARealTrustedDirectory() throws {
+        // The trust check used to stop at the config directory itself,
+        // but what is actually read is <dir>/sessions: a symlink there
+        // points the read somewhere else entirely, and a group/other-
+        // writable one lets another account's process plant files.
+        let root = tempRoot("sesssub")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("target-sessions")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                              ofItemAtPath: target.path)
+
+        // 1. sessions is a symlink to an otherwise fine directory
+        let symlinked = root.appendingPathComponent("acct-symlink")
+        try FileManager.default.createDirectory(at: symlinked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                              ofItemAtPath: symlinked.path)
+        try FileManager.default.createSymbolicLink(
+            at: symlinked.appendingPathComponent("sessions"), withDestinationURL: target)
+
+        // 2. sessions is a real directory, group/other-writable
+        let worldSessions = root.appendingPathComponent("acct-world")
+        try FileManager.default.createDirectory(
+            at: worldSessions.appendingPathComponent("sessions"),
+            withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o777],
+                                              ofItemAtPath: worldSessions.appendingPathComponent("sessions").path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                              ofItemAtPath: worldSessions.path)
+
+        // 3. sessions is a real, owner-only directory — still read
+        let goodDir = root.appendingPathComponent("acct-good")
+        try FileManager.default.createDirectory(
+            at: goodDir.appendingPathComponent("sessions"), withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: goodDir.path)
+
+        let dirs = ClaudeSessionRegistry.registryDirectories(forSnapshots: [
+            configSnapshot(symlinked.path),
+            configSnapshot(worldSessions.path),
+            configSnapshot(goodDir.path),
+        ], home: root)
+        #expect(dirs[symlinked.path] == nil, "a symlinked sessions directory is not read")
+        #expect(dirs[worldSessions.path] == nil, "a group/other-writable sessions directory is not read")
+        #expect(dirs[goodDir.path] != nil, "a real, trusted sessions directory is read")
+    }
+
+    @Test func symlinkedRegistryFilesAreSkipped() throws {
+        // Registry files are read as this user's session state: a symlink
+        // named <pid>.json could carry ANY file's contents. Only regular
+        // files are read.
+        let root = tempRoot("regfilelink")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let ms = 1_000_000_000.0
+        let outside = root.appendingPathComponent("planted.json")
+        try Data("""
+        {"pid":303,"sessionId":"planted","status":"busy","startedAt":\(ms)}
+        """.utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(
+            at: sessions.appendingPathComponent("303.json"), withDestinationURL: outside)
+        try Data("""
+        {"pid":101,"sessionId":"real","status":"busy","startedAt":\(ms)}
+        """.utf8).write(to: sessions.appendingPathComponent("101.json"))
+        let entries = ClaudeSessionRegistry.load(from: sessions)
+        #expect(entries[101]?.sessionId == "real")
+        #expect(entries[303] == nil, "a symlinked registry file is not read")
+    }
+
+    // MARK: - cross-directory merge (M5/M6/M9)
+
+    @Test func mergedEntriesTieBreaksAreDeterministic() {
+        func entry(session: String, started: Date?, observed: Date?)
+            -> ClaudeSessionRegistry.Entry
+        {
+            ClaudeSessionRegistry.Entry(
+                pid: 1, sessionId: session, status: "busy",
+                startedAt: started, statusUpdatedAt: observed)
+        }
+        let started = Date(timeIntervalSince1970: 1_000_000)
+
+        // 1. the newer startedAt wins outright — the same identity signal
+        //    liveSessions uses within one directory
+        let byStart = ClaudeSessionRegistry.mergedEntries([
+            "/a": ["s": entry(session: "old-start", started: started, observed: nil)],
+            "/b": ["s": entry(session: "new-start",
+                              started: started.addingTimeInterval(60), observed: nil)],
+        ])
+        #expect(byStart["s"]?.sessionId == "new-start")
+
+        // 2. equal startedAt → the newer observedAt wins
+        let byObserved = ClaudeSessionRegistry.mergedEntries([
+            "/a": ["s": entry(session: "older-seen", started: started,
+                              observed: started.addingTimeInterval(-100))],
+            "/b": ["s": entry(session: "newer-seen", started: started,
+                              observed: started.addingTimeInterval(-10))],
+        ])
+        #expect(byObserved["s"]?.sessionId == "newer-seen")
+
+        // 3. everything equal → the lexicographically smaller directory
+        //    path wins, in either iteration order
+        let aaa = entry(session: "aaa", started: started, observed: started)
+        let zzz = entry(session: "zzz", started: started, observed: started)
+        for sets in [
+            ["/zzz": ["s": zzz], "/aaa": ["s": aaa]],
+            ["/aaa": ["s": aaa], "/zzz": ["s": zzz]],
+        ] {
+            #expect(ClaudeSessionRegistry.mergedEntries(sets)["s"]?.sessionId == "aaa",
+                    "the smaller path must win regardless of iteration order")
+        }
+    }
+
+    @Test func samePidInTwoDirectoriesResolvesToTheNewerProcess() {
+        // a stale file in one account's directory, its pid reused by a
+        // live process in the other, under a DIFFERENT session id: the
+        // merged pid-keyed view keeps the newer process
+        let older = Date(timeIntervalSince1970: 1_000_000)
+        let newer = older.addingTimeInterval(500)
+        let merged = ClaudeSessionRegistry.mergedEntries([
+            "/aaa": [5: ClaudeSessionRegistry.Entry(
+                pid: 5, sessionId: "from-aaa", status: "busy", startedAt: older)],
+            "/bbb": [5: ClaudeSessionRegistry.Entry(
+                pid: 5, sessionId: "from-bbb", status: "busy", startedAt: newer)],
+        ])
+        #expect(merged[5]?.sessionId == "from-bbb")
+    }
+
+    @Test func mergedLiveByPidUsesTheSameCrossDirectoryRule() {
+        // The reload's pid-keyed live view (the sweep's liveByPid) must
+        // resolve pid collisions by the SAME rule as the merged session
+        // views — startedAt → observedAt → directory path — not by
+        // observedAt alone and not by dictionary iteration order.
+        let started = Date(timeIntervalSince1970: 1_000_000)
+        // same pid, two directories, DIFFERENT session ids: the entry with
+        // the OLDER observedAt but the NEWER startedAt must win
+        let staleStarted = ClaudeSessionRegistry.Entry(
+            pid: 42, sessionId: "from-aaa", status: "busy",
+            startedAt: started, statusUpdatedAt: started.addingTimeInterval(500))
+        let freshStarted = ClaudeSessionRegistry.Entry(
+            pid: 42, sessionId: "from-bbb", status: "busy",
+            startedAt: started.addingTimeInterval(60), statusUpdatedAt: started)
+        for sets in [
+            ["/aaa": ["s1": staleStarted], "/bbb": ["s2": freshStarted]],
+            ["/bbb": ["s2": freshStarted], "/aaa": ["s1": staleStarted]],
+        ] {
+            let merged = ClaudeSessionRegistry.mergedLiveByPid(sets)
+            #expect(merged[42]?.sessionId == "from-bbb",
+                    "startedAt must outweigh observedAt, in either iteration order")
+        }
+
+        // everything equal → the lexicographically smaller directory path,
+        // in either iteration order
+        let a = ClaudeSessionRegistry.Entry(
+            pid: 7, sessionId: "aaa-s", status: "busy",
+            startedAt: started, statusUpdatedAt: started)
+        let b = ClaudeSessionRegistry.Entry(
+            pid: 7, sessionId: "bbb-s", status: "busy",
+            startedAt: started, statusUpdatedAt: started)
+        for sets in [
+            ["/zzz": ["s2": b], "/aaa": ["s1": a]],
+            ["/aaa": ["s1": a], "/zzz": ["s2": b]],
+        ] {
+            #expect(ClaudeSessionRegistry.mergedLiveByPid(sets)[7]?.sessionId == "aaa-s",
+                    "the smaller path must win regardless of iteration order")
+        }
+    }
+
+    @Test func liveCaptureIsReadOncePerRoundAndFreshEachRound() throws {
+        // The restore polling reads snapshots and every config directory's
+        // registry ONCE per round and shares the capture across the batch —
+        // a batch of entries costs one read per round, not one per entry.
+        // The next round builds a fresh capture, so "same definition,
+        // always fresh" holds per round.
+        let root = tempRoot("livecapture")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let acct = root.appendingPathComponent("acct")
+        let sessions = acct.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let started = Date(timeIntervalSince1970: 1_000_000)
+        let ms = started.timeIntervalSince1970 * 1000
+        func writeRegistry(pid: Int32, session: String) throws {
+            try Data("""
+            {"pid":\(pid),"sessionId":"\(session)","status":"busy","startedAt":\(ms)}
+            """.utf8).write(to: sessions.appendingPathComponent("\(pid).json"))
+        }
+        try writeRegistry(pid: 101, session: "sess-a")
+        let snapshots = [SessionSnapshot(
+            provider: .claude, sessionId: "sess-a", projectPath: "/p",
+            state: .working, event: "x", claudeConfigDir: acct.path)]
+        let probe = Liveness.ProcessProbe { pid in pid == 101 || pid == 202 ? started : nil }
+
+        let roundOne = ClaudeSessionRegistry.LiveCapture(forSnapshots: snapshots, probe: probe)
+        #expect(roundOne.isRunning(sessionId: "sess-a"))
+        #expect(!roundOne.isRunning(sessionId: "sess-b"))
+
+        // a second session's registry file appears between rounds
+        try writeRegistry(pid: 202, session: "sess-b")
+        let roundTwo = ClaudeSessionRegistry.LiveCapture(forSnapshots: snapshots, probe: probe)
+        #expect(roundTwo.isRunning(sessionId: "sess-b"),
+                "the next round re-reads — always fresh")
+
+        // the first capture is unchanged: the batch shared ONE answer
+        #expect(!roundOne.isRunning(sessionId: "sess-b"))
+    }
 }
 
 struct StateReconcilerTests {

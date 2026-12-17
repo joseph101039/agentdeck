@@ -7,11 +7,13 @@ struct LiveExportTests {
 
     func snapshot(
         _ provider: Provider, _ id: String, pid: Int32? = nil,
-        event: String = "UserPromptSubmit", model: String? = nil
+        event: String = "UserPromptSubmit", model: String? = nil,
+        configDir: String? = nil
     ) -> SessionSnapshot {
         SessionSnapshot(
             provider: provider, sessionId: id, projectPath: "/tmp/p", state: .working,
-            event: event, updatedAt: now, agentPid: pid, model: model
+            event: event, updatedAt: now, agentPid: pid, model: model,
+            claudeConfigDir: configDir
         )
     }
 
@@ -164,6 +166,73 @@ struct LiveExportTests {
         let json = String(decoding: try LiveExport.encode(result), as: UTF8.self)
         #expect(json.contains("\"clientAttached\":true"))
         #expect(json.contains("\"clientAttached\":false"))
+    }
+
+    @Test func claudeConfigDirEncodedOnlyWhenPresent() throws {
+        // the office viewer's close.js reads the row's registry to verify
+        // identity, so a Claude row under a second account must say which
+        // config directory produced it — and rows without one must not
+        // carry the key at all (absent, not null)
+        let feed = feed([
+            snapshot(.claude, "c1", configDir: "/Users/x/.claude-acct-b"),
+            snapshot(.claude, "c2"),
+            snapshot(.codex, "x1"),
+        ])
+        #expect(feed.sessions[0].claudeConfigDir == "/Users/x/.claude-acct-b")
+        #expect(feed.sessions[1].claudeConfigDir == nil)
+        #expect(feed.sessions[2].claudeConfigDir == nil)
+
+        let data = try LiveExport.encode(feed)
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let sessions = try #require(json["sessions"] as? [[String: Any]])
+        #expect(sessions[0]["claudeConfigDir"] as? String == "/Users/x/.claude-acct-b")
+        #expect(!sessions[1].keys.contains("claudeConfigDir"),
+                "no value → the key is absent, not null")
+        #expect(!sessions[2].keys.contains("claudeConfigDir"))
+        // and the file still round-trips
+        #expect(try LiveExport.decode(data) == feed)
+    }
+
+    @Test func claudeConfigDirIsExportedResolvedAndNeverForCodex() {
+        // a tilde value is exported as the absolute path the app matched
+        // the registry under; a Codex row carrying a value exports none
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let feed = feed([
+            snapshot(.claude, "c1", configDir: "~/.claude-acct-b"),
+            snapshot(.codex, "x1", configDir: "/Users/x/.claude-acct-b"),
+        ])
+        #expect(feed.sessions[0].claudeConfigDir == home + "/.claude-acct-b")
+        #expect(feed.sessions[1].claudeConfigDir == nil)
+    }
+
+    @Test func discoveredRowsExportTheirConfigDirectory() throws {
+        // end to end for the board's close flow: the pipeline tags a
+        // discovered account-B row with its config directory, and live.json
+        // carries it; a default-directory discovery emits no key at all
+        let defaultKey = ClaudeSessionRegistry.configDirectoryPath(forConfigDir: nil)
+        let entryB = ClaudeSessionRegistry.Entry(
+            pid: 21, sessionId: "sess-b", status: "busy", statusUpdatedAt: now)
+        let entryD = ClaudeSessionRegistry.Entry(
+            pid: 22, sessionId: "sess-d", status: "idle", statusUpdatedAt: now)
+        let out = SessionPipeline.run(
+            snapshots: [], registry: [:], liveSessions: [:],
+            registryByConfigDir: ["/cfg-b": [21: entryB], defaultKey: [22: entryD]],
+            liveSessionsByConfigDir: [
+                "/cfg-b": ["sess-b": entryB], defaultKey: ["sess-d": entryD],
+            ],
+            acks: [:], frozenOrder: nil, popoverVisible: false, now: now
+        )
+        #expect(out.rows.count == 2)
+        let data = try LiveExport.encode(feed(out.rows))
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let sessions = try #require(json["sessions"] as? [[String: Any]])
+        let rowB = try #require(sessions.first { $0["sessionId"] as? String == "sess-b" })
+        #expect(rowB["claudeConfigDir"] as? String == "/cfg-b")
+        let rowD = try #require(sessions.first { $0["sessionId"] as? String == "sess-d" })
+        #expect(!rowD.keys.contains("claudeConfigDir"),
+                "a default-directory discovery emits no key")
     }
 
     @Test func codexClientAttachedMatchesProjectDirectory() {

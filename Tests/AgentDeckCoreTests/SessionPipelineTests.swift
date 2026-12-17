@@ -237,6 +237,130 @@ struct SessionPipelineTests {
         #expect(out.alertCount == 1)
     }
 
+    @Test func eachSnapshotMatchesOnlyItsOwnConfigDirectory() {
+        // The account-B bug: the deck read only the machine-default
+        // registry, so a session under another CLAUDE_CONFIG_DIR never
+        // reached reconcile. With per-directory registries each snapshot
+        // pairs only with its OWN directory's entries — a newer entry
+        // naming the same session id in ANOTHER directory must not clear
+        // it (the trap this test plants below).
+        func snap(_ id: String, _ configDir: String, pid: Int32) -> SessionSnapshot {
+            SessionSnapshot(
+                provider: .claude, sessionId: id, projectPath: "/p/\(id)",
+                state: .waiting, event: "Notification",
+                updatedAt: now.addingTimeInterval(-600),
+                agentPid: pid, notificationType: "permission_prompt",
+                claudeConfigDir: configDir
+            )
+        }
+        // A's own directory holds an OLDER idle entry: no correction.
+        let staleOwn = entry(pid: 11, id: "a1", "idle", ageSeconds: 3600)
+        // B's directory holds a NEWER busy entry that happens to name the
+        // same session id as A's snapshot.
+        let trap = entry(pid: 99, id: "a1", "busy", ageSeconds: 10)
+        // B's own entry: newer than its snapshot → clears the wait.
+        let busyB = entry(pid: 22, id: "b1", "busy", ageSeconds: 10)
+        let out = SessionPipeline.run(
+            snapshots: [snap("a1", "/cfg-a", pid: 11), snap("b1", "/cfg-b", pid: 22)],
+            registry: [:], liveSessions: [:],
+            registryByConfigDir: [
+                "/cfg-a": [11: staleOwn],
+                "/cfg-b": [99: trap, 22: busyB],
+            ],
+            liveSessionsByConfigDir: [
+                "/cfg-a": ["a1": staleOwn],
+                "/cfg-b": ["b1": busyB, "a1": trap],
+            ],
+            acks: [:], frozenOrder: nil, popoverVisible: false, now: now
+        )
+        let states = Dictionary(
+            uniqueKeysWithValues: out.rows.map { ($0.sessionId, $0.state) }
+        )
+        #expect(states["a1"] == .waiting,
+                "the other directory's newer same-id entry must not clear this wait")
+        #expect(states["b1"] == .working,
+                "account B's own newer busy entry clears its wait")
+        // discovery adds nothing: both session ids already have rows
+        #expect(out.rows.count == 2)
+    }
+
+    @Test func aSnapshotWithoutConfigDirMatchesTheDefaultDirectory() {
+        // no claudeConfigDir → the machine default's entries, keyed the
+        // same way registryDirectories keys them
+        let defaultKey = ClaudeSessionRegistry.configDirectoryPath(forConfigDir: nil)
+        let snap = SessionSnapshot(
+            provider: .claude, sessionId: "d1", projectPath: "/p",
+            state: .waiting, event: "Notification",
+            updatedAt: now.addingTimeInterval(-600),
+            agentPid: 7, notificationType: "permission_prompt"
+        )
+        let cleared = entry(pid: 7, id: "d1", "busy", ageSeconds: 10)
+        let out = SessionPipeline.run(
+            snapshots: [snap], registry: [:], liveSessions: [:],
+            registryByConfigDir: [defaultKey: [7: cleared]],
+            liveSessionsByConfigDir: [defaultKey: ["d1": cleared]],
+            acks: [:], frozenOrder: nil, popoverVisible: false, now: now
+        )
+        #expect(out.rows.first?.state == .working)
+    }
+
+    @Test func providingOnlyOnePerDirectoryMapFallsBackToTheSingleRegistries() {
+        // the contract is "both or neither": with only registryByConfigDir
+        // given (and empty), the pipeline must fall back to the single
+        // registry/liveSessions arguments instead of matching nothing
+        let snap = SessionSnapshot(
+            provider: .claude, sessionId: "s", projectPath: "/p",
+            state: .waiting, event: "Notification",
+            updatedAt: now.addingTimeInterval(-600),
+            agentPid: 7, notificationType: "permission_prompt"
+        )
+        let cleared = entry(pid: 7, id: "s", "busy", ageSeconds: 10)
+        let out = SessionPipeline.run(
+            snapshots: [snap], registry: [7: cleared], liveSessions: ["s": cleared],
+            registryByConfigDir: [:], liveSessionsByConfigDir: nil,
+            acks: [:], frozenOrder: nil, popoverVisible: false, now: now
+        )
+        #expect(out.rows.first?.state == .working,
+                "one map alone must not switch the pipeline into per-directory mode")
+    }
+
+    @Test func discoveredRowsCarryTheConfigDirectoryTheyWereReadFrom() {
+        // A discovered row of a second account is unverifiable — and so
+        // unclosable by the board — unless live.json names the config
+        // directory whose registry produced it. The machine default stays
+        // nil: "absent means default" is the contract live.json readers
+        // already use.
+        let defaultKey = ClaudeSessionRegistry.configDirectoryPath(forConfigDir: nil)
+        let entryB = entry(pid: 21, id: "sess-b", "busy", ageSeconds: 10)
+        let entryD = entry(pid: 22, id: "sess-d", "idle", ageSeconds: 10)
+        let out = SessionPipeline.run(
+            snapshots: [], registry: [:], liveSessions: [:],
+            registryByConfigDir: ["/cfg-b": [21: entryB], defaultKey: [22: entryD]],
+            liveSessionsByConfigDir: [
+                "/cfg-b": ["sess-b": entryB], defaultKey: ["sess-d": entryD],
+            ],
+            acks: [:], frozenOrder: nil, popoverVisible: false, now: now
+        )
+        let rowB = try? #require(out.rows.first { $0.sessionId == "sess-b" })
+        #expect(rowB?.event == "RegistryDiscovery")
+        #expect(rowB?.claudeConfigDir == "/cfg-b",
+                "an account-B discovered row must name its config directory")
+        let rowD = try? #require(out.rows.first { $0.sessionId == "sess-d" })
+        #expect(rowD?.event == "RegistryDiscovery")
+        #expect(rowD?.claudeConfigDir == nil, "a default-directory discovery stays nil")
+    }
+
+    @Test func legacyDiscoveryRowsCarryNoConfigDirectory() {
+        // the single-registry (non per-directory) path has no directory
+        // information to tag rows with: they stay nil, exactly as before
+        let e = entry(pid: 31, id: "sess-l", "idle", ageSeconds: 10)
+        let out = SessionPipeline.run(
+            snapshots: [], registry: [31: e], liveSessions: ["sess-l": e],
+            acks: [:], frozenOrder: nil, popoverVisible: false, now: now
+        )
+        #expect(out.rows.first?.claudeConfigDir == nil)
+    }
+
     @Test func duplicateFilesCannotProduceDuplicateRows() {
         let out = SessionPipeline.run(
             snapshots: [snap("dup", .waiting, notif: "permission_prompt"),
