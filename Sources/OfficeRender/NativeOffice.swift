@@ -59,7 +59,7 @@ public final class NativeOffice: @unchecked Sendable {
         self.badges = badges
         replay = LabelReplay(text: text) { badges.image($0) }
         layer.masksToBounds = true
-        metal.pixelFormat = .bgra8Unorm_srgb
+        metal.pixelFormat = .bgra8Unorm
         metal.isOpaque = true
         // The page's coordinates run down.
         tags.isGeometryFlipped = true

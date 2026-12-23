@@ -131,6 +131,7 @@ public final class OfficeAssets {
                 if let same = pictures[key] { m.diffuse.contents = same } else { pictures[key] = contents }
             }
         }
+        OfficeFinish.apply(node)
         return try OfficeRoom(info: info, node: node)
     }
 
@@ -149,6 +150,7 @@ public final class OfficeAssets {
                 if let picture { m.diffuse.contents = picture } else { picture = m.diffuse.contents }
             }
         }
+        OfficeFinish.apply(node)
         if had == nil { characters[look] = (data, clips, picture) }
         node.simdScale = SIMD3(repeating: info.scale * (small ? 0.8 : 1))
         return try OfficeBody(node: node, file: info.file, clips: clips)

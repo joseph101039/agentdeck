@@ -33,6 +33,7 @@ final class OfficeScene {
                 n.isHidden = true
                 props.addChildNode(n)
             }
+            OfficeFinish.apply(props)
         }
     }
 
@@ -65,7 +66,7 @@ final class OfficeScene {
 
     /// With our own render pass SceneKit leaves `scene.background` out.
     func setBackground(_ c: CGColor) {
-        guard let k = c.converted(to: OfficeColor.space, intent: .defaultIntent, options: nil)?.components, k.count >= 3 else { return }
+        guard let k = c.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)?.components, k.count >= 3 else { return }
         clear = MTLClearColor(red: k[0], green: k[1], blue: k[2], alpha: 1)
     }
 
@@ -144,6 +145,7 @@ final class OfficeScene {
         for w in room.windows {
             w.diffuse.contents = sky
             w.emission.contents = sky
+            w.emission.intensity = 0.6
         }
         for (m, s) in zip(room.screens, f.screens) where s.count == 2 {
             m.emission.contents = OfficeColor.hex(Int(s[0]))

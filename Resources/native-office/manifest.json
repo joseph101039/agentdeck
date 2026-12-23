@@ -1359,7 +1359,7 @@
     "public\/office-native-sim.js" : "6d66f11ea3fec9f23439a2e65729515104d31e4290bf32f46e4fa48b86700741",
     "public\/office.js" : "9759c206da7e5bfe28f815d502b99ec90331d49bcb0032fbe07d2a3f12fd7d61",
     "public\/office3d.js" : "801c050028981bebb8b7e608aca614f49e0f85a4e1fc5e15fe93bfc8f9beea10",
-    "scripts\/export-rooms.cjs" : "36e85e8a413e4204e284f719746fe661355d6dc085333d4f3b5a30682e04e0e1",
+    "scripts\/export-rooms.cjs" : "b4fd40a7c2c6af0c9eba1df74354d22dd60a464d243bdbfba3428bd72c1e307a",
     "three" : "0.186.1",
     "web\/office3d.js" : "79f46d41ed1f0f40dd67815dcde8e2ac317c796faf1209dad0f574a36d55226c"
   }

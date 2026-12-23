@@ -110,6 +110,18 @@ private final class Events: @unchecked Sendable {
         #expect(assets.manifest.rooms.count == 14)
     }
 
+    /// The app scales these by the blink, so a dark one would never light up.
+    @Test(.enabled(if: haveGPU)) func rackLightsAreBakedLit() throws {
+        let assets = try OfficeAssets(folder: assetsAt)
+        for r in assets.manifest.rooms {
+            for m in try assets.room(r.code).leds {
+                let any = try #require(m.emission.contents) as AnyObject
+                let c = CFGetTypeID(any) == CGColor.typeID ? NSColor(cgColor: any as! CGColor) : any as? NSColor
+                #expect(try #require(c?.usingColorSpace(.sRGB)).greenComponent > 0.5, "\(r.code)")
+            }
+        }
+    }
+
     @Test(.enabled(if: haveOffice)) func theBakedFilesBelongToThisOffice() throws {
         let sources = try OfficeAssets(folder: assetsAt).manifest.sources
         for f in ["public/office.js", "public/office-native-sim.js"] { #expect(try OfficeAssets.hash(officeAt.appendingPathComponent(f)) == sources[f], "\(f) changed: run scripts/bake-office.sh") }
@@ -120,7 +132,7 @@ private final class Events: @unchecked Sendable {
         let clock = Clock()
         final class Clock: @unchecked Sendable { var now = 1000.0 }
         init(assets: URL = assetsAt, size: CGSize = CGSize(width: 900, height: 600)) throws {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: Int(size.width), height: Int(size.height), mipmapped: false)
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Int(size.width), height: Int(size.height), mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .shared
             texture = try #require(MTLCreateSystemDefaultDevice()?.makeTexture(descriptor: d))
@@ -129,10 +141,36 @@ private final class Events: @unchecked Sendable {
             office.setVisible(window: false)
             office.layout(CGRect(origin: CGPoint(x: 10, y: 50), size: size), scale: 1, background: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), dark: false)
         }
-        func save(_ file: URL) throws {
+        func pixels() -> [UInt8] {
             let w = texture.width, h = texture.height
             var bytes = [UInt8](repeating: 0, count: w * h * 4)
             texture.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+            return bytes
+        }
+        /// How far the colours are from a picture of the browser's, 0…255:
+        /// half of them are closer than the first number, 9 in 10 than the second.
+        func difference(_ file: URL) throws -> (half: Int, most: Int) {
+            let w = texture.width, h = texture.height, mine = pixels()
+            var theirs = [UInt8](repeating: 0, count: w * h * 4), counts = [Int](repeating: 0, count: 256), total = 0
+            let picture = try #require(NSBitmapImageRep(data: Data(contentsOf: file))?.cgImage)
+            try #require(picture.width == w && picture.height == h)
+            let c = CGContext(data: &theirs, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            try #require(c).draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
+            for p in stride(from: 0, to: mine.count, by: 4) {
+                // Empty floor around the room would only flatter the result.
+                if (0..<3).allSatisfy({ mine[p + $0] == mine[$0] && theirs[p + $0] == theirs[$0] }) { continue }
+                for k in 0..<3 { counts[abs(Int(mine[p + k]) - Int(theirs[p + k]))] += 1 }
+                total += 3
+            }
+            func below(_ part: Double) -> Int {
+                var n = 0
+                return counts.firstIndex { n += $0; return Double(n) >= part * Double(total) } ?? 255
+            }
+            return (below(0.5), below(0.9))
+        }
+        func save(_ file: URL) throws {
+            let w = texture.width, h = texture.height
+            var bytes = pixels()
             let c = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             let picture = NSBitmapImageRep(cgImage: try #require(c?.makeImage()))
             try #require(picture.representation(using: .png, properties: [:])).write(to: file)
@@ -266,6 +304,11 @@ private final class Events: @unchecked Sendable {
                 let to = URL(fileURLWithPath: out).appendingPathComponent(dir.lastPathComponent)
                 try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
                 try s.save(to.appendingPathComponent("office-\(Int(f.t))-room.png"))
+            }
+            let browser = dir.appendingPathComponent("office-\(Int(f.t))-room.png")
+            if meta.pictures.contains(f.t), FileManager.default.fileExists(atPath: browser.path) {
+                let d = try s.difference(browser)
+                #expect(d.half <= 3 && d.most <= 8, "\(dir.lastPathComponent) \(f.t) \(d)")
             }
             // Labels are redrawn every other step; in between they lag by one.
             guard n % 2 == 0 else { continue }
