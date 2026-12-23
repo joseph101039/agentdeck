@@ -13,15 +13,20 @@ final class OfficeScene {
     private(set) var room: OfficeRoom?
     private var lighting: OfficeLighting?
     private var actors: [Int: Actor] = [:]
+    /// Bodies whose person left, by look, and every room seen so far. SceneKit's
+    /// renderer never lets go of what it has drawn, so it is used again.
+    private var spare: [Int: [Actor]] = [:]
+    private var known: [String: (room: OfficeRoom, lighting: OfficeLighting)] = [:]
     private var colour: MTLTexture?, depth: MTLTexture?
     private var clear = MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1)
 
     private final class Actor {
         let body: OfficeBody, props = SCNNode(), cup: SCNNode, book: SCNNode
-        var yaw: Float = 0, at: SIMD2<Float>
-        init(body: OfficeBody, at: SIMD2<Float>) {
+        let look: Int
+        var yaw: Float = 0, at = SIMD2<Float>.zero
+        init(body: OfficeBody, look: Int) {
             self.body = body
-            self.at = at
+            self.look = look
             cup = SCNNode(geometry: SCNCone(topRadius: 0.05, bottomRadius: 0.04, height: 0.1))
             book = SCNNode(geometry: SCNBox(width: 0.22, height: 0.28, length: 0.04, chamferRadius: 0))
             for (n, c) in [(cup, 0xffffff), (book, 0xc96442)] {
@@ -55,7 +60,11 @@ final class OfficeScene {
     /// Swaps the room; people keep their places and headings.
     func enter(_ code: String) throws {
         guard room?.info.code != code else { return }
-        let new = try assets.room(code), light = OfficeLighting(room: new.info)
+        let (new, light) = try known[code] ?? {
+            let new = try assets.room(code)
+            return (new, OfficeLighting(room: new.info))
+        }()
+        known[code] = (new, light)
         room?.node.removeFromParentNode()
         lighting?.node.removeFromParentNode()
         scene.rootNode.addChildNode(new.node)
@@ -63,6 +72,8 @@ final class OfficeScene {
         room = new
         lighting = light
     }
+
+    var things: Int { scene.rootNode.childNodes.count }
 
     /// With our own render pass SceneKit leaves `scene.background` out.
     func setBackground(_ c: CGColor) {
@@ -78,12 +89,16 @@ final class OfficeScene {
             a.body.node.removeFromParentNode()
             a.props.removeFromParentNode()
             actors[id] = nil
+            spare[a.look, default: []].append(a)
         }
         var heads: [SIMD3<Float>] = [], sleeping = false
         for p in people {
             let at = SIMD2(p.x, p.y), size: Float = p.small ? 0.8 : 1
             let a = try actors[p.id] ?? {
-                let a = Actor(body: try assets.body(look: p.look, small: p.small), at: at)
+                let a = try spare[p.look]?.popLast() ?? Actor(body: assets.body(look: p.look), look: p.look)
+                a.body.start(small: p.small)
+                a.yaw = 0
+                a.at = at
                 scene.rootNode.addChildNode(a.body.node)
                 scene.rootNode.addChildNode(a.props)
                 actors[p.id] = a

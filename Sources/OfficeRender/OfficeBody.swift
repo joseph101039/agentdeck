@@ -30,6 +30,7 @@ public final class OfficeBody {
     private struct Playing { let clip: String; var time = 0.0, weight: Float = 1, fade: Float = 0 }
     private let bones: [Bone]
     private let clips: [String: (duration: Double, tracks: [Track])]
+    private let scale: Float
     private var playing: [Playing] = []
     private var held = false
     /// Clips in the order they were first played. three.js keeps blending in
@@ -37,8 +38,9 @@ public final class OfficeBody {
     private var order: [String] = []
     public var clip: String? { playing.last?.clip }
 
-    init(node: SCNNode, file: String, clips source: [String: OfficeClip]) throws {
+    init(node: SCNNode, file: String, scale: Float, clips source: [String: OfficeClip]) throws {
         self.node = node
+        self.scale = scale
         func find(_ name: String) throws -> SCNNode {
             guard let n = node.childNode(withName: name, recursively: true) else { throw OfficeAssetError.broken(file, "no bone \(name)") }
             return n
@@ -51,6 +53,18 @@ public final class OfficeBody {
                 guard clip.duration > 0, !t.times.isEmpty, t.values.count == t.times.count * (t.turns ? 4 : 3) else { throw OfficeAssetError.broken(file, "bad clip") }
                 return Track(bone: names.firstIndex(of: t.bone)!, turns: t.turns, times: t.times, values: t.values)
             })
+        }
+    }
+
+    /// As new, for whoever comes next.
+    public func start(small: Bool) {
+        node.simdScale = SIMD3(repeating: scale * (small ? 0.8 : 1))
+        playing = []
+        order = []
+        held = false
+        for b in bones {
+            b.node.simdOrientation = b.turn
+            b.node.simdPosition = b.place
         }
     }
 

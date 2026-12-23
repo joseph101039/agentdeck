@@ -285,6 +285,7 @@ public final class NativeOffice: @unchecked Sendable {
             // The view starts over with a new floor, not with new colours.
             if let new = scene.room?.info, camera == nil || old?.pods != new.pods { camera = OfficeCamera(W: new.W, D: new.D, size: size) }
             dirty = true
+            playing = true // a room seen before may have kept its ball
             report.room = scene.room?.info.file ?? ""
         }
         let gliding = orbit != .zero || pan != .zero
@@ -407,7 +408,7 @@ public final class NativeOffice: @unchecked Sendable {
     func ask(_ s: String) throws -> String { try queue.sync { try sim?.evaluate(s) ?? "" } }
 
     /// Draws one picture without a window or a clock, at a chosen time.
-    func still(now: Double, wall: Double, dt: Double, into texture: MTLTexture) throws -> Bool {
+    @_spi(Testing) public func still(now: Double, wall: Double, dt: Double, into texture: MTLTexture) throws -> Bool {
         try queue.sync {
             if closed { throw OfficeSim.Failure(description: report.failure ?? "closed") }
             return try autoreleasepool { try frame(now: now, wall: wall, dt: dt, into: texture, present: nil) }
@@ -418,5 +419,10 @@ public final class NativeOffice: @unchecked Sendable {
     func hitAreas() -> [(key: String, rect: CGRect)] { queue.sync { hits.map { (sim?.key($0.id) ?? "", $0.rect) } } }
     /// What the line in the corner says about people without a place.
     func notShown() -> String { queue.sync { String(offDutyText.split(separator: "|", omittingEmptySubsequences: false).first ?? "") } }
-    func settle() { queue.sync {} }
+    /// What is there right now: label layers, things in the scene, pictures
+    /// the GPU has not finished.
+    @_spi(Testing) public func contents() -> (labels: Int, nodes: Int, waiting: Int) {
+        queue.sync { ((tags.sublayers?.count ?? 1) - 1, scene?.things ?? 0, inFlight) }
+    }
+    @_spi(Testing) public func settle() { queue.sync {} }
 }

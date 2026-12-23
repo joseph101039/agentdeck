@@ -3,7 +3,7 @@ import Foundation
 import Metal
 import simd
 import Testing
-@testable import OfficeRender
+@_spi(Testing) @testable import OfficeRender
 
 private let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 private let assetsAt = root.appendingPathComponent("Resources/native-office")
@@ -108,6 +108,31 @@ private final class Events: @unchecked Sendable {
             #expect(got == "\(room.code),\(room.desks.count),\(room.pois.count)")
         }
         #expect(assets.manifest.rooms.count == 14)
+    }
+
+    /// Bodies are handed on, and nothing of the last person may show.
+    @Test(.enabled(if: haveGPU)) func aUsedBodyMovesLikeANewOne() throws {
+        let assets = try OfficeAssets(folder: assetsAt)
+        let used = try assets.body(look: 0, small: true), new = try assets.body(look: 0)
+        used.play("walk")
+        for _ in 0..<20 { used.advance(0.05) }
+        used.play("sit")
+        used.advance(0.1)
+        used.hold("idle")
+        used.start(small: false)
+        func pose(_ b: OfficeBody) -> [simd_float4x4] {
+            var all: [simd_float4x4] = []
+            b.node.enumerateHierarchy { n, _ in all.append(n.simdTransform) }
+            return all
+        }
+        #expect(pose(used) == pose(new))
+        for clip in ["idle", "walk", "sit"] {
+            for b in [used, new] { b.play(clip) }
+            for _ in 0..<4 {
+                for b in [used, new] { b.advance(0.1) }
+                #expect(pose(used) == pose(new), "\(clip)")
+            }
+        }
     }
 
     /// The app scales these by the blink, so a dark one would never light up.

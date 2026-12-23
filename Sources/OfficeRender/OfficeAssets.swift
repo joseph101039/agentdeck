@@ -136,7 +136,7 @@ public final class OfficeAssets {
     }
 
     /// `look` is NativeSim's index into the character list.
-    public func body(look: Int, small: Bool) throws -> OfficeBody {
+    public func body(look: Int, small: Bool = false) throws -> OfficeBody {
         let info = manifest.characters[look % manifest.characters.count]
         let had = characters[look]
         let data = try had?.data ?? unpack("\(info.file).scn")
@@ -152,8 +152,9 @@ public final class OfficeAssets {
         }
         OfficeFinish.apply(node)
         if had == nil { characters[look] = (data, clips, picture) }
-        node.simdScale = SIMD3(repeating: info.scale * (small ? 0.8 : 1))
-        return try OfficeBody(node: node, file: info.file, clips: clips)
+        let body = try OfficeBody(node: node, file: info.file, scale: info.scale, clips: clips)
+        body.start(small: small)
+        return body
     }
 
     private func unpack(_ file: String) throws -> Data {
