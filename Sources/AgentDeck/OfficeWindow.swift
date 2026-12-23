@@ -44,7 +44,7 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
         let assets = Self.nativeAssets(), office = OfficeServer.officeDirectory()
         if let assets, let office, NativeOfficeHost.supported(webView, assets: assets) {
             let host = NativeOfficeHost(webView: webView, assets: assets, office: office)
-            config.userContentController.add(host, name: NativeOfficeHost.handlerName)
+            config.userContentController.add(host.handler, name: NativeOfficeHost.handlerName)
             window.contentView = host.view
             host.follow(window)
             native = host
@@ -162,6 +162,7 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
     /// scene) and leaves a blank window; load the office again.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         let base = loadedBase
+        native?.tearDown()
         loadedBase = nil
         render(base.map { .running($0) } ?? server.status)
     }

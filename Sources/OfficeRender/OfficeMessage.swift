@@ -9,11 +9,11 @@ enum OfficeMessage: Equatable {
     case options(showAgent: Bool, offDuty: String)
     case hold(String?)
     case visible(Bool)
-    case pointer(NativeOffice.Pointer, CGPoint, pans: Bool)
+    case pointer(NativeOffice.Pointer, CGPoint, pans: Bool, clicks: Bool)
     case wheel(CGPoint, Double)
 
     static func parse(_ body: Any) -> (generation: Int, message: OfficeMessage)? {
-        guard let m = body as? [String: Any], let type = m["type"] as? String, let gen = (m["gen"] as? NSNumber)?.intValue else { return nil }
+        guard let m = body as? [String: Any], let type = m["type"] as? String, let gen = (m["gen"] as? NSNumber).flatMap({ Int(exactly: $0.doubleValue) }) else { return nil }
         func number(_ k: String) -> Double? { (m[k] as? NSNumber).map(\.doubleValue).flatMap { $0.isFinite && abs($0) < 1e6 ? $0 : nil } }
         var at: CGPoint? { number("x").flatMap { x in number("y").map { CGPoint(x: x, y: $0) } } }
         let message: OfficeMessage?
@@ -29,7 +29,7 @@ enum OfficeMessage: Equatable {
         case "visible": message = (m["on"] as? Bool).map { .visible($0) }
         case "pointer":
             guard let kind = (m["kind"] as? String).flatMap(NativeOffice.Pointer.init), let at else { return nil }
-            message = .pointer(kind, at, pans: m["pans"] as? Bool ?? false)
+            message = .pointer(kind, at, pans: m["pans"] as? Bool ?? false, clicks: m["clicks"] as? Bool ?? false)
         case "wheel": message = at.flatMap { p in number("dy").map { .wheel(p, $0) } }
         default: message = nil
         }

@@ -28,7 +28,7 @@ final class WindowRun: NSObject, WKNavigationDelegate {
         host = NativeOfficeHost(webView: page, assets: assets, office: office)
         super.init()
         page.navigationDelegate = self
-        config.userContentController.add(host, name: NativeOfficeHost.handlerName)
+        config.userContentController.add(host.handler, name: NativeOfficeHost.handlerName)
         allow(native)
         window.alphaValue = 0.02
         window.level = .floating
@@ -118,6 +118,15 @@ final class WindowRun: NSObject, WKNavigationDelegate {
         _ = await js("document.querySelector('#viewSeg button[data-v=\"office\"]').click();0")
         await wait(1)
         expect((host.report()?.frames ?? 0) > still, "and the office view starts it again")
+
+        _ = await js("window.__onData=onData;window.__last=state.data;onData=()=>{};__onData({...__last,sessions:[]});0")
+        await wait(0.6)
+        let none = host.report()?.frames ?? -1
+        await wait(1)
+        expect(host.report()?.frames == none, "nobody there: no drawing")
+        _ = await js("onData=__onData;onData(__last);0")
+        await wait(1)
+        expect((host.report()?.frames ?? 0) > none, "somebody comes: drawing again")
 
         window.appearance = NSAppearance(named: .darkAqua)
         await wait(1)

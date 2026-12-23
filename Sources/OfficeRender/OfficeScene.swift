@@ -178,7 +178,9 @@ final class OfficeScene {
         if eye.camera?.orthographicScale != Double(c.half.y) { eye.camera?.orthographicScale = Double(c.half.y) }
     }
 
-    func draw(into t: MTLTexture, at time: Double, present: MTLDrawable?, done: @escaping @Sendable () -> Void) throws {
+    /// With a drawable the picture appears together with the layer changes of
+    /// the current CATransaction. `done` hears whether the GPU managed.
+    func draw(into t: MTLTexture, at time: Double, present: CAMetalDrawable?, done: @escaping @Sendable ((any Error)?) -> Void) throws {
         if colour?.width != t.width || colour?.height != t.height || colour?.pixelFormat != t.pixelFormat {
             func make(_ f: MTLPixelFormat) -> MTLTexture? {
                 let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: t.width, height: t.height, mipmapped: false)
@@ -202,8 +204,11 @@ final class OfficeScene {
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.clearDepth = 1
         renderer.render(atTime: time, viewport: CGRect(x: 0, y: 0, width: t.width, height: t.height), commandBuffer: buffer, passDescriptor: pass)
-        if let present { buffer.present(present) }
-        buffer.addCompletedHandler { _ in done() }
+        buffer.addCompletedHandler { b in done(b.status == .completed ? nil : b.error ?? OfficeAssetError.missing("GPU answer")) }
         buffer.commit()
+        if let present {
+            buffer.waitUntilScheduled()
+            present.present()
+        }
     }
 }

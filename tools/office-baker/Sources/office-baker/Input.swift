@@ -155,6 +155,12 @@ extension WindowRun {
         _ = await soon { await shown() == "" }
         let arrow = await js("officeEl.style.cursor"), away = await shown()
         expect(hand == "pointer" && arrow == "default" && away == "", "a hand over a person, an arrow and no card elsewhere")
+        await move(spot)
+        mouse(.rightMouseDown, spot)
+        mouse(.rightMouseUp, spot)
+        await wait(0.4)
+        let right = await js("tip.classList.contains('pinned')")
+        expect(right == "0", "the right button does not pin anyone")
         await click(spot)
         _ = await soon { await js("office.holdKey") == one.key }
         await move(empty)

@@ -26,7 +26,7 @@ public final class NativeOffice: @unchecked Sendable {
     /// Put this in a layer-hosting view placed over the page's office box.
     public let layer = CALayer()
     private let metal = CAMetalLayer(), tags = CALayer(), offDuty = CALayer()
-    private let queue = DispatchQueue(label: "agentdeck.office", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "agentdeck.office", qos: .userInteractive, autoreleaseFrequency: .workItem)
     private let assetsAt: URL, officeAt: URL, onEvent: @Sendable (Event) -> Void
 
     // Everything below belongs to the queue.
@@ -37,6 +37,7 @@ public final class NativeOffice: @unchecked Sendable {
     private var size = CGSize.zero, origin = CGPoint.zero, scale: CGFloat = 2
     private var windowVisible = true, pageVisible = true, hasRoster = false, closed = false, announced = false
     private var roster: String?
+    private var inFlight = 0, gpuErrors = 0
     /// How far the view still has to go: it follows a drag softly.
     private var orbit = SIMD2<Float>.zero, pan = SIMD2<Float>.zero
     private var last = 0.0, slowAt = -1.0, hotUntil = 0.0, dirty = true, playing = false, offDutyText = ""
@@ -45,7 +46,7 @@ public final class NativeOffice: @unchecked Sendable {
     struct Hit { let id: Int; let rect: CGRect }
     private var hits: [Hit] = []
     private var hover: String?
-    private struct Drag { var at: CGPoint; let start: CGPoint; let pans: Bool; var moved = false }
+    private struct Drag { var at: CGPoint; let start: CGPoint; let pans, clicks: Bool; var moved = false }
     private var drag: Drag?
     private var report = Report()
 
@@ -64,6 +65,7 @@ public final class NativeOffice: @unchecked Sendable {
         tags.isGeometryFlipped = true
         offDuty.anchorPoint = .zero
         tags.addSublayer(offDuty)
+        metal.presentsWithTransaction = true
         layer.addSublayer(metal)
         layer.addSublayer(tags)
         on { try $0.start() }
@@ -124,6 +126,8 @@ public final class NativeOffice: @unchecked Sendable {
             }
             o.scene?.setBackground(background)
             try o.sim?.setDark(dark)
+            // An empty team hides the box without a word about visibility.
+            guard box.width >= 1, box.height >= 1 else { return o.stop() }
             o.wake(0)
         }
     }
@@ -162,12 +166,13 @@ public final class NativeOffice: @unchecked Sendable {
         }
     }
 
-    public func pointer(_ kind: Pointer, at page: CGPoint, pans: Bool = false) {
+    /// `clicks`: the main button, which picks people; the others only turn the view.
+    public func pointer(_ kind: Pointer, at page: CGPoint, pans: Bool = false, clicks: Bool = true) {
         on { o in
             let p = CGPoint(x: page.x - o.origin.x, y: page.y - o.origin.y)
             switch kind {
             case .down:
-                o.drag = Drag(at: p, start: p, pans: pans)
+                o.drag = Drag(at: p, start: p, pans: pans, clicks: clicks)
             case .move:
                 guard var d = o.drag else { try o.point(at: o.hit(p), page, click: false); break }
                 if !d.moved, hypot(p.x - d.start.x, p.y - d.start.y) > 4 {
@@ -181,7 +186,7 @@ public final class NativeOffice: @unchecked Sendable {
                 }
                 o.drag = d
             case .up:
-                let click = o.drag.map { !$0.moved } ?? false
+                let click = o.drag.map { !$0.moved && $0.clicks } ?? false
                 o.drag = nil
                 if click { try o.point(at: o.hit(p), page, click: true) }
             case .cancel, .leave:
@@ -250,6 +255,8 @@ public final class NativeOffice: @unchecked Sendable {
     private func tick() {
         guard !closed else { return }
         do {
+            // A slow GPU skips pictures rather than making the queue wait.
+            guard inFlight < 2 else { report.skipped += 1; return }
             guard let drawable = metal.nextDrawable() else { report.skipped += 1; return }
             let now = CACurrentMediaTime(), dt = last == 0 ? 0 : min(0.25, now - last)
             last = now
@@ -261,7 +268,7 @@ public final class NativeOffice: @unchecked Sendable {
     }
 
     /// One step of the office and its picture. True while something moves.
-    private func frame(now: Double, wall: Double, dt: Double, into texture: MTLTexture, present: MTLDrawable?) throws -> Bool {
+    private func frame(now: Double, wall: Double, dt: Double, into texture: MTLTexture, present: CAMetalDrawable?) throws -> Bool {
         guard let sim, let scene else { return false }
         // Only the newest list counts: nobody comes and goes while hidden.
         if let roster {
@@ -308,11 +315,27 @@ public final class NativeOffice: @unchecked Sendable {
         }
         placeTags(state.people, heads, camera)
         scene.look(camera)
-        let first = !announced, event = onEvent
-        announced = true
-        try scene.draw(into: texture, at: now, present: present) { if first { event(.ready) } }
+        inFlight += 1
+        try scene.draw(into: texture, at: now, present: present) { [weak self] error in
+            guard let self else { return }
+            self.queue.async { self.drawn(error) }
+        }
         report.people = state.people.count
         return state.hot || gliding
+    }
+
+    /// The page may drop its loader once a picture is really there; a GPU
+    /// that keeps failing hands the office back to the page.
+    private func drawn(_ error: (any Error)?) {
+        inFlight -= 1
+        guard !closed else { return }
+        guard let error else {
+            gpuErrors = 0
+            if !announced { announced = true; onEvent(.ready) }
+            return
+        }
+        gpuErrors += 1
+        if gpuErrors == 3 { fail(error) }
     }
 
     // MARK: - Labels
@@ -363,18 +386,20 @@ public final class NativeOffice: @unchecked Sendable {
         }
         let at = CGPoint(x: 12, y: size.height - 12 - 14)
         if offDuty.position != at { offDuty.position = at }
-        var bodies: [Hit] = [], labels: [Hit] = []
-        for (p, v) in zip(people, heads.map { camera.project($0, inverse) }).sorted(by: { $0.1.z < $1.1.z }) {
+        // As in the browser: bodies by who came first, labels by depth.
+        var bodies = [Hit?](repeating: nil, count: people.count), labels: [Hit] = []
+        for (i, v) in heads.map({ camera.project($0, inverse) }).enumerated().sorted(by: { $0.element.z < $1.element.z }) {
+            let p = people[i]
             guard let t = tagOf[p.id] else { continue }
             let x = CGFloat(v.x), y = CGFloat(v.y), foot = CGFloat(camera.project([p.x, 0, p.y], inverse).y)
             let snapped = CGPoint(x: (x * scale).rounded() / scale, y: (y * scale).rounded() / scale)
             if t.layer.position != snapped { t.layer.position = snapped }
             if t.layer.zPosition != CGFloat(v.z) { t.layer.zPosition = CGFloat(v.z) }
             let top = min(y - 24, y + t.top)
-            bodies.append(Hit(id: p.id, rect: CGRect(x: x - 18, y: top, width: 36, height: foot + 4 - top)))
+            bodies[i] = Hit(id: p.id, rect: CGRect(x: x - 18, y: top, width: 36, height: foot + 4 - top))
             for b in t.boxes { labels.append(Hit(id: p.id, rect: b.offsetBy(dx: x, dy: y))) }
         }
-        hits = bodies + labels
+        hits = bodies.compactMap { $0 } + labels
     }
 
     // MARK: - Tests
@@ -385,7 +410,7 @@ public final class NativeOffice: @unchecked Sendable {
     func still(now: Double, wall: Double, dt: Double, into texture: MTLTexture) throws -> Bool {
         try queue.sync {
             if closed { throw OfficeSim.Failure(description: report.failure ?? "closed") }
-            return try frame(now: now, wall: wall, dt: dt, into: texture, present: nil)
+            return try autoreleasepool { try frame(now: now, wall: wall, dt: dt, into: texture, present: nil) }
         }
     }
 

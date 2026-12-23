@@ -129,6 +129,14 @@ private final class Events: @unchecked Sendable {
             office.setVisible(window: false)
             office.layout(CGRect(origin: CGPoint(x: 10, y: 50), size: size), scale: 1, background: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), dark: false)
         }
+        func save(_ file: URL) throws {
+            let w = texture.width, h = texture.height
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            texture.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+            let c = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            let picture = NSBitmapImageRep(cgImage: try #require(c?.makeImage()))
+            try #require(picture.representation(using: .png, properties: [:])).write(to: file)
+        }
         func run(_ seconds: Double, step: Double = 0.2) throws {
             for _ in 0..<Int((seconds / step).rounded(.up)) {
                 clock.now += step
@@ -220,19 +228,25 @@ private final class Events: @unchecked Sendable {
                 rect = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
             }
         }
-        struct Frame: Decodable { let t: Double, hit: [Area] }
+        struct Someone: Decodable {}
+        struct Frame: Decodable { let t: Double, hit: [Area], people: [String: Someone] }
         let frames: [Frame]
     }
 
     /// Where everyone is on screen, against scripts/office-trace.cjs's
-    /// recording of the browser: OFFICE_TRACE=<recorded dir>.
-    @Test(.enabled(if: haveGPU && ProcessInfo.processInfo.environment["OFFICE_TRACE"] != nil)) func everyoneIsWhereTheBrowserDrawsThem() throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["OFFICE_TRACE"]!)
+    /// recordings of the browser: OFFICE_TRACE=<recorded dir>:<another>…
+    private static let traces = (ProcessInfo.processInfo.environment["OFFICE_TRACE"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+    @Test(.enabled(if: haveGPU && !traces.isEmpty), arguments: traces) func everyoneIsWhereTheBrowserDrawsThem(dir: URL) throws {
         let trace = try JSONDecoder().decode(Trace.self, from: Data(contentsOf: dir.appendingPathComponent("office.json")))
         let s = try Studio(size: CGSize(width: 900, height: 560))
+        struct Meta: Decodable { let start: Double?, dark: Bool?, pictures: [Double] }
+        let meta = try JSONDecoder().decode(Meta.self, from: Data(contentsOf: dir.appendingPathComponent("meta.json")))
+        // The story counts from noon in Taipei unless told otherwise.
+        if let t = meta.start { _ = try s.office.ask("globalThis.OFFICE_HOUR = 12 + (\(t) - Date.UTC(2026, 0, 5, 4)) / 3600e3; 1") }
         _ = try s.office.ask(String(contentsOf: officeAt.appendingPathComponent("scripts/office-scenario.js"), encoding: .utf8))
         _ = try s.office.ask("Math.random = OfficeScenario.random(OfficeScenario.SEED); 1")
         let start = Double(try s.office.ask("OfficeScenario.START"))!
+        if meta.dark == true { s.office.layout(CGRect(x: 0, y: 0, width: 900, height: 560), scale: 1, background: OfficeColor.css("#1e1e1c")!, dark: true) }
         func times(_ list: String) throws -> [Double] { try JSONDecoder().decode([Double].self, from: Data(s.office.ask("JSON.stringify(OfficeScenario.\(list).map((r) => r[0]))").utf8)) }
         let teams = try times("rosters"), mouse = try times("mouse")
         var next = 0, moved = 0, place = 0.0, width = 0.0, seen = 0
@@ -247,8 +261,17 @@ private final class Events: @unchecked Sendable {
             }
             let at = 1000 + (f.t * 1000).rounded() // and a hair, or 64600ms falls into the previous 200
             _ = try s.office.still(now: at / 1000 + 1e-7, wall: start + at, dt: n == 0 ? 0.25 : 0.1, into: s.texture)
+            // OFFICE_PICTURES=<dir>: the same moments, to look at next to the browser's.
+            if let out = ProcessInfo.processInfo.environment["OFFICE_PICTURES"], meta.pictures.contains(f.t) {
+                let to = URL(fileURLWithPath: out).appendingPathComponent(dir.lastPathComponent)
+                try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
+                try s.save(to.appendingPathComponent("office-\(Int(f.t))-room.png"))
+            }
             // Labels are redrawn every other step; in between they lag by one.
             guard n % 2 == 0 else { continue }
+            // Bodies in the same order too: the last one under the cursor is meant.
+            let bodies = s.office.hitAreas().prefix(f.people.count).map(\.key)
+            try #require(bodies == f.hit.prefix(f.people.count).map(\.key), "\(f.t)")
             let mine = Dictionary(grouping: s.office.hitAreas(), by: \.key), theirs = Dictionary(grouping: f.hit, by: \.key)
             try #require(Set(mine.keys) == Set(theirs.keys), "\(f.t)")
             for (key, want) in theirs {

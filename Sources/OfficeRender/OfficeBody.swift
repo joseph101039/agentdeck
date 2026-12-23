@@ -32,6 +32,9 @@ public final class OfficeBody {
     private let clips: [String: (duration: Double, tracks: [Track])]
     private var playing: [Playing] = []
     private var held = false
+    /// Clips in the order they were first played. three.js keeps blending in
+    /// that order, and blending turns is not the same in another.
+    private var order: [String] = []
     public var clip: String? { playing.last?.clip }
 
     init(node: SCNNode, file: String, clips source: [String: OfficeClip]) throws {
@@ -55,6 +58,7 @@ public final class OfficeBody {
     public func play(_ name: String, fade: Double = 0.25) {
         held = false
         guard clips[name] != nil, name != clip else { return }
+        if !order.contains(name) { order.append(name) }
         playing.removeAll { $0.clip == name }
         if fade > 0 {
             if !playing.isEmpty {
@@ -71,6 +75,7 @@ public final class OfficeBody {
     public func hold(_ name: String) {
         guard clips[name] != nil, !held || name != clip else { return }
         playing = [Playing(clip: name)]
+        order = [name]
         held = true
         pose()
     }
@@ -88,8 +93,8 @@ public final class OfficeBody {
     private func pose() {
         var turns = [(sum: Float, value: simd_quatf)](repeating: (0, simd_quatf()), count: bones.count)
         var places = [(sum: Float, value: SIMD3<Float>)](repeating: (0, .zero), count: bones.count)
-        for p in playing where p.weight > 0 {
-            guard let clip = clips[p.clip] else { continue }
+        for name in order {
+            guard let p = playing.first(where: { $0.clip == name }), p.weight > 0, let clip = clips[name] else { continue }
             let time = Float(p.time.truncatingRemainder(dividingBy: clip.duration))
             for t in clip.tracks {
                 let (a, b, k) = Self.span(t.times, time)

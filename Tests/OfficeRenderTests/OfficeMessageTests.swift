@@ -16,7 +16,8 @@ import Testing
         (#""type":"hold","key":null"#, .hold(nil)),
         (#""type":"hold","key":"claude:1""#, .hold("claude:1")),
         (#""type":"visible","on":false"#, .visible(false)),
-        (#""type":"pointer","kind":"down","x":-5,"y":7,"pans":true"#, .pointer(.down, CGPoint(x: -5, y: 7), pans: true)),
+        (#""type":"pointer","kind":"down","x":-5,"y":7,"pans":true"#, .pointer(.down, CGPoint(x: -5, y: 7), pans: true, clicks: false)),
+        (#""type":"pointer","kind":"up","x":1,"y":2,"clicks":true"#, .pointer(.up, CGPoint(x: 1, y: 2), pans: false, clicks: true)),
         (#""type":"wheel","x":1,"y":2,"dy":-30"#, .wheel(CGPoint(x: 1, y: 2), -30)),
     ]) func readsWhatThePagePosts(_ fields: String, _ want: OfficeMessage) throws {
         let got = try parse("{\"gen\":7,\(fields)}")
@@ -25,7 +26,7 @@ import Testing
     }
 
     @Test(arguments: [
-        #"[]"#, #""mount""#, #"{"type":"mount"}"#, #"{"gen":"1","type":"mount"}"#, #"{"gen":1}"#, #"{"gen":1,"type":"quit"}"#,
+        #"[]"#, #""mount""#, #"{"type":"mount"}"#, #"{"gen":"1","type":"mount"}"#, #"{"gen":1}"#, #"{"gen":1.5,"type":"mount"}"#, #"{"gen":1,"type":"quit"}"#,
         #"{"gen":1,"type":"layout","x":1,"y":2,"w":-3,"h":4,"page":"","panel":"","dark":true}"#,
         #"{"gen":1,"type":"layout","x":1,"y":2,"w":1e9,"h":4,"page":"","panel":"","dark":true}"#,
         #"{"gen":1,"type":"layout","x":1,"y":2,"w":3,"h":4,"page":"","dark":true}"#,

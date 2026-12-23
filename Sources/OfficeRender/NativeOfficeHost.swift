@@ -6,7 +6,7 @@ import WebKit
 /// the page's office box is. `view` goes into the window; the web view fills
 /// it, on top.
 @MainActor
-public final class NativeOfficeHost: NSObject, WKScriptMessageHandler {
+public final class NativeOfficeHost: NSObject {
     public let view = NSView()
     /// The server whose page may talk to us.
     public var base: URL?
@@ -17,7 +17,7 @@ public final class NativeOfficeHost: NSObject, WKScriptMessageHandler {
     private let assets: URL, office: URL
     private var stage = NSView()
     private var current: NativeOffice?
-    private var generation = 0
+    private var generation = 0, mounts = 0
     private var box = CGRect.zero
     private var watchers: [any NSObjectProtocol] = []
 
@@ -45,6 +45,11 @@ public final class NativeOfficeHost: NSObject, WKScriptMessageHandler {
     /// The page draws the office itself unless it finds this set.
     public static let allowScript = "window.__officeNative = true;"
     public static let handlerName = "officeNative"
+
+    isolated deinit {
+        watchers.forEach(NotificationCenter.default.removeObserver)
+        current?.close()
+    }
 
     /// Call once `view` is in its window.
     public func follow(_ window: NSWindow) {
@@ -85,7 +90,16 @@ public final class NativeOfficeHost: NSObject, WKScriptMessageHandler {
 
     // MARK: - From the page
 
-    public func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    /// What to register under `handlerName`. The web view keeps its handlers
+    /// alive, and this one does not keep us.
+    public var handler: any WKScriptMessageHandler { Handler(self) }
+    private final class Handler: NSObject, WKScriptMessageHandler {
+        weak var host: NativeOfficeHost?
+        init(_ host: NativeOfficeHost) { self.host = host }
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) { host?.receive(message) }
+    }
+
+    private func receive(_ message: WKScriptMessage) {
         let o = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, let base, o.protocol == base.scheme, o.host == base.host, o.port == base.port ?? 0,
               let (gen, m) = OfficeMessage.parse(message.body) else { return }
@@ -95,8 +109,12 @@ public final class NativeOfficeHost: NSObject, WKScriptMessageHandler {
     private func mount(_ gen: Int) {
         tearDown()
         generation = gen
+        // Every page counts from one, so a late word from an office that is
+        // gone is known by our own number.
+        mounts += 1
+        let mine = mounts
         let made = NativeOffice(assets: assets, office: office) { [weak self] event in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.tell(event, gen) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { if self?.mounts == mine { self?.tell(event, gen) } } }
         }
         current = made
         made.setVisible(window: onScreen)
@@ -132,7 +150,7 @@ public final class NativeOfficeHost: NSObject, WKScriptMessageHandler {
         case .visible(let on):
             stage.isHidden = !on
             current.setVisible(page: on)
-        case .pointer(let kind, let at, let pans): current.pointer(kind, at: at, pans: pans)
+        case .pointer(let kind, let at, let pans, let clicks): current.pointer(kind, at: at, pans: pans, clicks: clicks)
         case .wheel(let at, let dy): current.wheel(at: at, by: dy)
         }
     }

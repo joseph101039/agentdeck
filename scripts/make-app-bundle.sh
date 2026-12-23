@@ -16,6 +16,19 @@ VERSION="${VERSION:-0.0.0}"
 
 fail() { echo "error: $*" >&2; exit 1; }
 
+DEST="$APP"
+APP="$DEST.new"
+OLD="$DEST.old"
+# However this run ends, and however the last one did: with no app in place,
+# the one that was put aside goes back.
+restore() {
+    [ -d "$OLD" ] || return 0
+    if [ -e "$DEST" ]; then rm -rf "$OLD"; else mv "$OLD" "$DEST"; fi
+}
+restore
+trap 'rm -rf "$APP"; restore' EXIT
+trap 'exit 1' HUP INT TERM
+
 for f in AgentDeck agentdeck-hook AppIcon.icns; do
     [ -f "$SRC/$f" ] || fail "$SRC/$f not found"
 done
@@ -27,7 +40,15 @@ NATIVE="$SCRIPT_DIR/../Resources/native-office"
 # OFFICE_SRC=none builds without it on purpose.
 if [ "$OFFICE_SRC" != none ]; then
     [ -f "$OFFICE_SRC/bin/cli.js" ] || fail "$OFFICE_SRC/bin/cli.js not found (set OFFICE_SRC, or OFFICE_SRC=none)"
-    # The natively drawn rooms are only right for the office they were baked from.
+    # An older office, or a tree without baked rooms, is packaged with the
+    # browser's 3D only.
+    if [ ! -f "$OFFICE_SRC/public/office-native-sim.js" ] || [ ! -d "$NATIVE" ]; then
+        echo "note: packaging without the natively drawn office" >&2
+        NATIVE=none
+    fi
+fi
+if [ "$OFFICE_SRC" != none ] && [ "$NATIVE" != none ]; then
+    # The baked rooms are only right for the office they were baked from.
     [ -f "$NATIVE/manifest.json" ] || fail "$NATIVE/manifest.json not found (run scripts/bake-office.sh)"
     for f in public/office.js public/office-native-sim.js public/office3d.js; do
         sum="$(shasum -a 256 "$OFFICE_SRC/$f" | cut -d' ' -f1)"
@@ -36,20 +57,11 @@ if [ "$OFFICE_SRC" != none ]; then
     done
     for f in $(sed -n 's/.*"file" : "\([^"]*\)".*/\1/p' "$NATIVE/manifest.json"); do
         [ -s "$NATIVE/$f.scn.lzfse" ] || fail "$NATIVE/$f.scn.lzfse not found (run scripts/bake-office.sh)"
+        case "$f" in character-*) [ -s "$NATIVE/$f.clips.lzfse" ] || fail "$NATIVE/$f.clips.lzfse not found (run scripts/bake-office.sh)";; esac
     done
 fi
 
-DEST="$APP"
-APP="$DEST.new"
-OLD="$DEST.old"
-# A run that was killed halfway through the swap left the old app here.
-if [ -d "$OLD" ]; then
-    if [ -e "$DEST" ]; then rm -rf "$OLD"; else mv "$OLD" "$DEST"; fi
-fi
 rm -rf "$APP"
-trap 'rm -rf "$APP"' EXIT
-trap 'exit 1' HUP INT TERM
-
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$SRC/AppIcon.icns" "$APP/Contents/Resources/"
 cp "$SRC/AgentDeck" "$SRC/agentdeck-hook" "$APP/Contents/MacOS/"
@@ -59,7 +71,7 @@ if [ "$OFFICE_SRC" != none ]; then
         --include='/bin/***' --include='/src/***' --include='/public/***' \
         --include='/assets/***' --include='/package.json' --include='/scenes.json' \
         --exclude='*' "$OFFICE_SRC/" "$APP/Contents/Resources/office/"
-    cp -R "$NATIVE" "$APP/Contents/Resources/native-office"
+    [ "$NATIVE" = none ] || cp -R "$NATIVE" "$APP/Contents/Resources/native-office"
 fi
 TRUST_TOOL="$SCRIPT_DIR/../tools/trust-codex-hooks.mjs"
 [ -f "$TRUST_TOOL" ] && cp "$TRUST_TOOL" "$APP/Contents/Resources/"
@@ -92,10 +104,7 @@ codesign --force --sign - --identifier com.tonyhoang.agentdeck "$APP" 2>/dev/nul
 codesign --verify --strict "$APP" || fail "the new app's signature does not verify"
 
 if [ -e "$DEST" ]; then mv "$DEST" "$OLD"; fi
-if ! mv "$APP" "$DEST"; then
-    [ ! -e "$OLD" ] || mv "$OLD" "$DEST"
-    fail "could not put the new app in place; the old one is back"
-fi
+mv "$APP" "$DEST" || fail "could not put the new app in place; the old one is back"
 rm -rf "$OLD"
 
 echo "Created $DEST (v${VERSION})"

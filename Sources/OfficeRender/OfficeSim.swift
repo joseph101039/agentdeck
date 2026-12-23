@@ -51,6 +51,14 @@ final class OfficeSim {
         js.setObject(image, forKeyedSubscript: "__image" as NSString)
         var first: String?
         js.exceptionHandler = { _, e in if first == nil { first = "\(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")" } }
+        // Our memory, lent to JavaScript: a pointer into an array of its own
+        // is only good until the next call.
+        let size = Self.row * (Self.most + 1)
+        let rows = UnsafeMutablePointer<Double>.allocate(capacity: size)
+        rows.initialize(repeating: 0, count: size)
+        self.rows = rows
+        let lent = JSObjectMakeTypedArrayWithBytesNoCopy(js.jsGlobalContextRef, kJSTypedArrayTypeFloat64Array, rows, size * MemoryLayout<Double>.stride, { bytes, _ in bytes?.deallocate() }, nil, nil)
+        js.setObject(lent.flatMap { [js] in JSValue(jsValueRef: $0, in: js) }, forKeyedSubscript: "__rows" as NSString)
         js.evaluateScript(Self.shim)
         for name in ["office.js", "office-native-sim.js"] {
             let file = office.appendingPathComponent("public/\(name)")
@@ -58,12 +66,10 @@ final class OfficeSim {
             js.evaluateScript(text, withSourceURL: file)
         }
         js.evaluateScript(Self.host)
-        guard first == nil, let made = js.objectForKeyedSubscript("__rows"), let s = js.objectForKeyedSubscript("__step"),
-              let l = js.objectForKeyedSubscript("__labels"), let f = js.objectForKeyedSubscript("__fixtures"), let g = js.objectForKeyedSubscript("__games"),
-              let bytes = JSObjectGetTypedArrayBytesPtr(js.jsGlobalContextRef, made.jsValueRef, nil)
+        guard first == nil, let s = js.objectForKeyedSubscript("__step"),
+              let l = js.objectForKeyedSubscript("__labels"), let f = js.objectForKeyedSubscript("__fixtures"), let g = js.objectForKeyedSubscript("__games")
         else { throw Failure(description: first ?? "office.js did not start") }
         (step, labelsCall, fixturesCall, gamesCall) = (s, l, f, g)
-        rows = bytes.assumingMemoryBound(to: Double.self)
         js.exceptionHandler = { [weak self] _, e in
             if self?.trouble == nil { self?.trouble = "\(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")" }
         }
@@ -212,7 +218,7 @@ final class OfficeSim {
     private static let host = #"""
     var __sim = new NativeSim(__element(), { label: (s) => s.label });
     __sim.delegatingLabel = (s) => s.delegatingText;
-    var __ROW = 14, __rows = new Float64Array(__ROW * 257), __ids = new Map(), __next = 1, __news = null, __told = '';
+    var __ROW = 14, __ids = new Map(), __next = 1, __news = null, __told = '';
     var __clips = [], __POSE = { sit: 1, lie: 2 }, __HOLD = { cup: 1, water: 2, book: 3 };
     var __resize = (width, height) => { __size = { width, height }; __sim.resize(); };
     var __sessions = (json, wall) => { __wall = wall; __sim.update(JSON.parse(json)); };

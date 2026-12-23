@@ -52,13 +52,19 @@ export OFFICE_SRC="$web"
 rm "$T/repo/Resources/native-office/room-6-dark.scn.lzfse"; refused "a room is missing"
 cp "$real/Resources/native-office/room-6-dark.scn.lzfse" "$T/repo/Resources/native-office/"
 sed -i '' "s/$(shasum -a 256 "$web/public/office.js" | cut -d' ' -f1)/0/" "$T/repo/Resources/native-office/manifest.json"; refused "rooms from another office.js"
+cp "$real/Resources/native-office/manifest.json" "$T/repo/Resources/native-office/"
+rm "$T/repo/Resources/native-office/character-male-a.clips.lzfse"; refused "a character cannot move"
+rm -r "$T/repo/Resources/native-office"
+pack old
+ok "no baked rooms: the browser's office only" eval 'runs old && clean && [ -f "$RES/office/public/office.js" ] && [ ! -e "$RES/native-office" ]'
 unset OFFICE_SRC; ROOT="$real"
 
 fake mv 'case "$1" in *.new) kill -9 $PPID; exit 1;; esac'
 pack new
 rm -rf "$T/bin"; mkdir "$T/bin"
 ok "killed during the swap: the old app is kept aside" test -d "$APP.old" -a ! -e "$APP"
-fake rsync 'exit 1'; refused "the next run fails too"
+OFFICE_SRC="$T/nowhere" refused "the next run stops at its first check"
+fake mv 'case "$1" in *.new) kill -TERM $PPID; sleep 0.2; exit 1;; esac'; refused "asked to stop during the swap"
 rm -rf "$T/bin"; mkdir "$T/bin"
 
 pack new
