@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import OfficeRender
 import WebKit
 
 /// The resident window showing the 3D office. Closing it only hides it —
@@ -14,6 +15,13 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
 
     private let server: OfficeServer
     private let webView: WKWebView
+    /// Draws the 3D office itself, behind the page. nil where that cannot
+    /// work; the page then draws it with WebGL.
+    private let native: NativeOfficeHost?
+    /// `defaults write com.tonyhoang.agentdeck officeRenderer native|web`;
+    /// read again every time the window is opened.
+    private static let rendererDefaultsKey = "officeRenderer"
+    private var nativeOn = false
     private var statusObserver: AnyCancellable?
     /// What the web view is showing: the office at this base URL, or nil
     /// for the status page. A server restart on another port changes it.
@@ -33,13 +41,24 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
         window.title = "Agent Office"
         window.minSize = NSSize(width: 320, height: 200)
         window.isReleasedWhenClosed = false
-        window.contentView = webView
+        let assets = Self.nativeAssets(), office = OfficeServer.officeDirectory()
+        if let assets, let office, NativeOfficeHost.supported(webView, assets: assets) {
+            let host = NativeOfficeHost(webView: webView, assets: assets, office: office)
+            config.userContentController.add(host, name: NativeOfficeHost.handlerName)
+            window.contentView = host.view
+            host.follow(window)
+            native = host
+        } else {
+            window.contentView = webView
+            native = nil
+        }
         window.center()
         // after center(): a saved frame, when there is one, wins
         window.setFrameAutosaveName("AgentDeckOffice")
         super.init(window: window)
         window.delegate = self
         webView.navigationDelegate = self
+        applyRenderer()
         messages.onMessage = { [weak self] body in
             if body as? String == "retry" { self?.server.restart() }
         }
@@ -57,6 +76,11 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
     /// without stealing focus from whatever the user is doing.
     func showOffice(activate: Bool = true) {
         UserDefaults.standard.set(true, forKey: Self.openDefaultsKey)
+        if applyRenderer(), loadedBase != nil {
+            // Loading the page again also forgets an earlier failure.
+            loadedBase = nil
+            render(server.status)
+        }
         if activate {
             showWindow(nil)
             window?.makeKeyAndOrderFront(nil)
@@ -72,12 +96,33 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
         return false
     }
 
+    /// Tells pages loaded from now on who draws. True when that changed.
+    @discardableResult private func applyRenderer() -> Bool {
+        let want = native != nil && UserDefaults.standard.string(forKey: Self.rendererDefaultsKey) == "native"
+        guard want != nativeOn else { return false }
+        nativeOn = want
+        let scripts = webView.configuration.userContentController
+        scripts.removeAllUserScripts()
+        if want { scripts.addUserScript(WKUserScript(source: NativeOfficeHost.allowScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)) }
+        return true
+    }
+
+    /// `AGENTDECK_NATIVE_OFFICE_DIR` (for running against a checkout) or the
+    /// copy packaged into the app's Resources.
+    private static func nativeAssets() -> URL? {
+        if let override = ProcessInfo.processInfo.environment["AGENTDECK_NATIVE_OFFICE_DIR"] {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        return Bundle.main.resourceURL?.appendingPathComponent("native-office", isDirectory: true)
+    }
+
     private func render(_ status: OfficeServer.Status) {
         switch status {
         case .running(let base):
             guard base != loadedBase, let url = URL(string: Self.query, relativeTo: base)
             else { return }
             loadedBase = base
+            native?.base = base
             webView.load(URLRequest(url: url))
         case .starting:
             loadedBase = nil
@@ -86,6 +131,11 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
             loadedBase = nil
             showStatusPage(title: "The office isn't running", detail: reason, retry: true)
         }
+    }
+
+    /// Whatever page comes next has no office yet.
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        native?.tearDown()
     }
 
     // A page that fails to load while the server is meant to be up (it

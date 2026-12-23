@@ -9,8 +9,9 @@ let package = Package(
     targets: [
         .target(name: "AgentDeckCore"),
         .executableTarget(name: "agentdeck-hook", dependencies: ["AgentDeckCore"]),
-        .executableTarget(name: "AgentDeck", dependencies: ["AgentDeckCore"]),
+        .executableTarget(name: "AgentDeck", dependencies: ["AgentDeckCore", "OfficeRender"]),
         .target(name: "OfficeRender"),
         .testTarget(name: "AgentDeckCoreTests", dependencies: ["AgentDeckCore"]),
+        .testTarget(name: "OfficeRenderTests", dependencies: ["OfficeRender"]),
     ]
 )

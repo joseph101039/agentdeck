@@ -4,7 +4,7 @@ import PackageDescription
 // A package of its own so that GLTFKit2 stays out of the app.
 let package = Package(
     name: "office-baker",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     dependencies: [
         .package(name: "AgentDeck", path: "../.."),
         .package(url: "https://github.com/warrenm/GLTFKit2", exact: "0.5.17"),

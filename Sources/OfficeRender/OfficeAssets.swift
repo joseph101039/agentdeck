@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SceneKit
 
@@ -64,6 +65,7 @@ public final class OfficeRoom {
     public let node: SCNNode
     public let screens, leds, windows: [SCNMaterial]
     public let rods: [SCNNode]
+    let rodHomes: [SIMD3<Float>]
     public let arcade: SCNMaterial?
     public let ball, cover: SCNNode?
 
@@ -83,6 +85,7 @@ public final class OfficeRoom {
         leds = try (0..<p.leds).map { try material("led-\($0)") }
         windows = try (0..<p.windows).map { try material("window-\($0)") }
         rods = try (0..<p.rods).map { try part("rod-\($0)") }
+        rodHomes = rods.map(\.simdPosition)
         arcade = p.arcade ? try material("arcade") : nil
         ball = p.ball ? try part("ball") : nil
         cover = p.cover ? try part("cover") : nil
@@ -102,6 +105,17 @@ public final class OfficeAssets {
         manifest = try JSONDecoder().decode(OfficeManifest.self, from: data)
         guard manifest.format == OfficeManifest.format else { throw OfficeAssetError.broken("manifest.json", "format \(manifest.format)") }
         guard !manifest.characters.isEmpty else { throw OfficeAssetError.missing("characters") }
+    }
+
+    public static func hash(_ file: URL) throws -> String {
+        SHA256.hash(data: try Data(contentsOf: file)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Rooms are only right for the office.js they were measured with.
+    func check(office: URL) throws {
+        for file in ["public/office.js", "public/office-native-sim.js"] where try Self.hash(office.appendingPathComponent(file)) != manifest.sources[file] {
+            throw OfficeAssetError.broken("manifest.json", "baked from another \(file)")
+        }
     }
 
     public func hasRoom(_ code: String) -> Bool { manifest.rooms.contains { $0.code == code } }
