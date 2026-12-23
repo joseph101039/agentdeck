@@ -4,11 +4,11 @@ import simd
 /// The browser office's view: Office3D.fitCamera3D's framing with
 /// OrbitControls' limits.
 struct OfficeCamera {
-    private static let back = SIMD3<Float>(0.62, 0.58, 0.62), distance = 40 * simd_length(back)
+    private static let distance: Float = 40, startZoom: Float = 1.2
     static let polarRange: ClosedRange<Float> = 0.35...1.25, zoomRange: ClosedRange<Float> = 0.6...4
     private let W, D: Float
-    private(set) var target: SIMD3<Float>, azimuth: Float = .pi / 4, polar: Float
-    private(set) var zoom: Float = 1.25
+    private(set) var target: SIMD3<Float>, azimuth: Float = 0.143, polar: Float = 1.25
+    private(set) var zoom: Float
     private var left: Float = -1, right: Float = 1, top: Float = 1, bottom: Float = -1
     private(set) var size = CGSize.zero
 
@@ -16,8 +16,7 @@ struct OfficeCamera {
         self.W = W
         self.D = D
         target = [W / 2, 0.6, D / 2]
-        polar = acos(Self.back.y / simd_length(Self.back))
-        zoom = size.height < 320 ? 1 : 1.25
+        zoom = size.height < 320 ? 1 : Self.startZoom
         fit(size)
     }
 
@@ -32,7 +31,7 @@ struct OfficeCamera {
     mutating func fit(_ new: CGSize) {
         let height = Float(max(120, new.height)), aspect = Float(max(160, new.width)) / height
         // Crossing the small-window threshold changes the default zoom too.
-        if size.height > 0, (size.height < 320) != (new.height < 320) { zoom = new.height < 320 ? 1 : 1.25 }
+        if size.height > 0, (size.height < 320) != (new.height < 320) { zoom = new.height < 320 ? 1 : Self.startZoom }
         size = new
         let inv = matrix.inverse
         var lo = SIMD2<Float>(repeating: .infinity), hi = -lo
@@ -48,6 +47,8 @@ struct OfficeCamera {
         var w = (hi.x - lo.x) * 1.06, h = (hi.y - lo.y) * 1.1
         // Leave room for screen-space badges and bubbles in a small window.
         if height < 320 { h *= height / max(80, height - 48) }
+        // The closer start may cut off the sides, not heads or feet.
+        else { h *= Self.startZoom }
         if w / h > aspect { h = w / aspect } else { w = h * aspect }
         let c = (lo + hi) / 2
         (left, right, top, bottom) = (c.x - w / 2, c.x + w / 2, c.y + h / 2, c.y - h / 2)

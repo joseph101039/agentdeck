@@ -5,6 +5,8 @@ import WebKit
 /// Real pointer events, handed straight to the web view: nothing on the
 /// desktop moves and nothing takes the focus.
 ///   input <url> <assets dir> <office dir>
+/// On a busy Mac an event may still get lost: run it again before believing a
+/// single failure.
 extension WindowRun {
     private func at(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: page.frame.height - p.y) }
 
@@ -85,7 +87,7 @@ extension WindowRun {
         await freeze()
         await wait(1)
         let b = await rect(), c = CGPoint(x: b.midX, y: b.midY)
-        await drag(c, CGSize(width: 90, height: -15))
+        await drag(c, CGSize(width: 90, height: 40))
         await still(native)
         await drag(CGPoint(x: c.x - 80, y: c.y), CGSize(width: 60, height: 35), right: true)
         await still(native)
@@ -99,6 +101,9 @@ extension WindowRun {
         var bad = 0
         func expect(_ ok: Bool, _ what: String) { print(ok ? "PASS" : "FAIL", what); if !ok { bad += 1 } }
 
+        // The real pointer, passing over the unseen window, would join in.
+        let real = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .cursorUpdate, .scrollWheel, .leftMouseDragged, .rightMouseDragged]) { _ in nil }
+        defer { real.map(NSEvent.removeMonitor) }
         for w in [window, browser.window] {
             w.claimsKey = true
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: w)
@@ -107,7 +112,7 @@ extension WindowRun {
         browser.window.orderOut(nil)
         let mine = try await turnAround(native: true)
         let text = [theirs, mine].map { $0.map { String(format: "%.3f", $0) }.joined(separator: " ") }.joined(separator: " / ")
-        expect(theirs.count == 6 && mine.count == 6 && zip(theirs, mine).allSatisfy { abs($0 - $1) < 0.05 } && abs(theirs[0] - .pi / 4) > 0.2 && abs(theirs[2] - 1.25) > 0.1,
+        expect(theirs.count == 6 && mine.count == 6 && zip(theirs, mine).allSatisfy { abs($0 - $1) < 0.05 } && abs(theirs[0] - 0.143) > 0.2 && theirs[1] < 1.1 && abs(theirs[2] - 1.2) > 0.1,
                "turn, slide and zoom end where the browser's do (\(text))")
         let middle = CGPoint(x: 500, y: 400)
         for _ in 0..<4 { await wheel(middle, -3000) }

@@ -1358,9 +1358,9 @@
     "assets\/kenney" : "5ef3a003e452ff997bbd5244ec8ac8ad439f99de02a65db233de649e6260ae49",
     "public\/office-native-sim.js" : "6d66f11ea3fec9f23439a2e65729515104d31e4290bf32f46e4fa48b86700741",
     "public\/office.js" : "9759c206da7e5bfe28f815d502b99ec90331d49bcb0032fbe07d2a3f12fd7d61",
-    "public\/office3d.js" : "801c050028981bebb8b7e608aca614f49e0f85a4e1fc5e15fe93bfc8f9beea10",
+    "public\/office3d.js" : "81dcc1a5368833d76f9fb9c68b0cbbd8c15796f179c9fead62d26b6f8bea3e58",
     "scripts\/export-rooms.cjs" : "3d9e4a6312af05534fddc7d2b09d516d1c8ecd2c94a321ef1276fe12653aa480",
     "three" : "0.186.1",
-    "web\/office3d.js" : "79f46d41ed1f0f40dd67815dcde8e2ac317c796faf1209dad0f574a36d55226c"
+    "web\/office3d.js" : "ce5ef4e681037e416fc564a55030b1e3555c50c8532b92fc04d4b63e0fec9950"
   }
 }
