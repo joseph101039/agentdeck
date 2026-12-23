@@ -7,10 +7,17 @@ import WebKit
 /// invisible, takes no input and never becomes active.
 ///   window <url> <assets dir> <office dir> <picture dir>        checks
 ///   cpu    <url> <assets dir> <office dir> native|web walk|still [rounds] [seconds]
+/// WebKit passes mouse moves without a button only to the key window. This
+/// one says it is, while the user's keeps the focus.
+final class TestWindow: NSWindow {
+    var claimsKey = false
+    override var isKeyWindow: Bool { claimsKey || super.isKeyWindow }
+}
+
 @MainActor
 final class WindowRun: NSObject, WKNavigationDelegate {
-    private let window = NSWindow(contentRect: NSRect(x: 206, y: 69, width: 1100, height: 720), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-    private let page: WKWebView, host: NativeOfficeHost
+    let window = TestWindow(contentRect: NSRect(x: 206, y: 69, width: 1100, height: 720), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    let page: WKWebView, host: NativeOfficeHost
     private let url: URL
 
     init(url: URL, assets: URL, office: URL, native: Bool) {
@@ -52,10 +59,10 @@ final class WindowRun: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { host.tearDown() }
 
-    private func js(_ s: String) async -> String {
+    func js(_ s: String) async -> String {
         do { return String(describing: try await page.evaluateJavaScript(s) ?? "nil") } catch { return "ERR \(error)" }
     }
-    private func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+    func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
     private func until(_ what: String, _ limit: Double = 12, _ test: String) async throws {
         let t = Date()
         while await js("!!(\(test))") != "1" {
@@ -65,15 +72,16 @@ final class WindowRun: NSObject, WKNavigationDelegate {
     }
     private let settled = "typeof office!=='undefined'&&office&&!officeEl.classList.contains('loading')"
 
-    private func open() async throws -> Double {
+    func open() async throws -> Double {
         window.orderFrontRegardless()
         let t = Date()
+        _ = await js("window.__old=1") // until the new page is there, the old one answers
         page.load(URLRequest(url: url))
-        try await until("an office", 20, settled)
+        try await until("an office", 20, "!window.__old&&" + settled)
         return -t.timeIntervalSinceNow
     }
 
-    private func freeze() async { _ = await js("{const team=__team(state.data.sessions),u=office.update.bind(office);office.update=()=>u(team);u(team)};0") }
+    func freeze() async { _ = await js("{const team=__team(state.data.sessions),u=office.update.bind(office);office.update=()=>u(team);u(team)};0") }
 
     // MARK: - Checks
 
@@ -181,7 +189,7 @@ final class WindowRun: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func rect() async -> CGRect {
+    func rect() async -> CGRect {
         let v = await js("(()=>{const r=officeEl.getBoundingClientRect();return [r.left+1,r.top+1,r.width-2,r.height-2].join()})()").split(separator: ",").compactMap { Double($0) }
         return v.count == 4 ? CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) : .zero
     }

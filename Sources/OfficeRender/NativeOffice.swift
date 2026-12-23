@@ -1,4 +1,5 @@
 import AppKit
+import simd
 import Metal
 import QuartzCore
 import SceneKit
@@ -36,6 +37,8 @@ public final class NativeOffice: @unchecked Sendable {
     private var size = CGSize.zero, origin = CGPoint.zero, scale: CGFloat = 2
     private var windowVisible = true, pageVisible = true, hasRoster = false, closed = false, announced = false
     private var roster: String?
+    /// How far the view still has to go: it follows a drag softly.
+    private var orbit = SIMD2<Float>.zero, pan = SIMD2<Float>.zero
     private var last = 0.0, slowAt = -1.0, hotUntil = 0.0, dirty = true, playing = false, offDutyText = ""
     private struct Tag { let layer: CALayer; var boxes: [CGRect] = []; var top = 0.0 }
     private var tagOf: [Int: Tag] = [:]
@@ -172,8 +175,8 @@ public final class NativeOffice: @unchecked Sendable {
                     try o.point(at: nil, page, click: false)
                 }
                 if d.moved {
-                    let dx = Float(p.x - d.at.x), dy = Float(p.y - d.at.y)
-                    if d.pans { o.camera?.pan(dx: dx, dy: dy) } else { o.camera?.orbit(dx: dx, dy: dy) }
+                    let by = SIMD2(Float(p.x - d.at.x), Float(p.y - d.at.y))
+                    if d.pans { o.pan += by } else { o.orbit += by }
                     d.at = p
                 }
                 o.drag = d
@@ -191,7 +194,7 @@ public final class NativeOffice: @unchecked Sendable {
 
     public func wheel(at page: CGPoint, by dy: Double) {
         on { o in
-            o.camera?.zoom(by: Float(pow(0.95, max(-120, min(120, dy)) * 0.02)), at: CGPoint(x: page.x - o.origin.x, y: page.y - o.origin.y))
+            o.camera?.zoom(by: Float(pow(0.95, dy * 0.01)), at: CGPoint(x: page.x - o.origin.x, y: page.y - o.origin.y))
             o.wake(1000)
         }
     }
@@ -277,6 +280,15 @@ public final class NativeOffice: @unchecked Sendable {
             dirty = true
             report.room = scene.room?.info.file ?? ""
         }
+        let gliding = orbit != .zero || pan != .zero
+        if gliding {
+            let k = Float(1 - exp(-dt * 6))
+            camera?.orbit(dx: orbit.x * k, dy: orbit.y * k)
+            camera?.pan(dx: pan.x * k, dy: pan.y * k)
+            orbit *= 1 - k
+            pan *= 1 - k
+            if simd_length(orbit) + simd_length(pan) < 0.1 { (orbit, pan) = (.zero, .zero) }
+        }
         guard let camera else { return false }
         let heads = try scene.place(state.people, dt: dt)
         CATransaction.begin()
@@ -300,7 +312,7 @@ public final class NativeOffice: @unchecked Sendable {
         announced = true
         try scene.draw(into: texture, at: now, present: present) { if first { event(.ready) } }
         report.people = state.people.count
-        return state.hot
+        return state.hot || gliding
     }
 
     // MARK: - Labels
@@ -377,6 +389,7 @@ public final class NativeOffice: @unchecked Sendable {
         }
     }
 
+    func view() -> [Float] { queue.sync { camera.map { [$0.azimuth, $0.polar, $0.zoom, $0.target.x, $0.target.y, $0.target.z] } ?? [] } }
     func hitAreas() -> [(key: String, rect: CGRect)] { queue.sync { hits.map { (sim?.key($0.id) ?? "", $0.rect) } } }
     func settle() { queue.sync {} }
 }

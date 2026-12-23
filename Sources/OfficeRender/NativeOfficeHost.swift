@@ -72,6 +72,11 @@ public final class NativeOfficeHost: NSObject, WKScriptMessageHandler {
     public func report() -> NativeOffice.Report? { current?.currentReport() }
     @_spi(Testing) public func testScript(_ s: String) { _ = try? current?.ask(s) }
 
+    /// Hit areas from the office box's top left, topmost last.
+    @_spi(Testing) public func hitAreas() -> [(key: String, rect: CGRect)] { current?.hitAreas() ?? [] }
+    /// Azimuth, polar angle, zoom and target.
+    @_spi(Testing) public func cameraState() -> [Float] { current?.view() ?? [] }
+
     private func setTransparent(_ on: Bool) {
         webView.setValue(!on, forKey: "drawsBackground")
         webView.underPageBackgroundColor = on ? .clear : nil
