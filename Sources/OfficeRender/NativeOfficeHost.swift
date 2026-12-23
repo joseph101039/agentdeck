@@ -19,7 +19,7 @@ public final class NativeOfficeHost: NSObject {
     private var current: NativeOffice?
     private var generation = 0, mounts = 0
     private var box = CGRect.zero
-    private var watchers: [any NSObjectProtocol] = []
+    private let watchers = Watchers()
 
     /// Whether this Mac and this web view can do it at all. Transparency
     /// rests on a WebKit setting that is not public: ask before relying on it.
@@ -46,10 +46,7 @@ public final class NativeOfficeHost: NSObject {
     public static let allowScript = "window.__officeNative = true;"
     public static let handlerName = "officeNative"
 
-    isolated deinit {
-        watchers.forEach(NotificationCenter.default.removeObserver)
-        current?.close()
-    }
+    deinit { current?.close() }
 
     /// Call once `view` is in its window.
     public func follow(_ window: NSWindow) {
@@ -58,7 +55,7 @@ public final class NativeOfficeHost: NSObject {
     }
 
     private func watch(_ name: Notification.Name, _ object: AnyObject, _ then: @escaping @MainActor (NativeOfficeHost) -> Void) {
-        watchers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+        watchers.all.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if let self { then(self) } }
         })
     }
@@ -194,4 +191,11 @@ public final class NativeOfficeHost: NSObject {
     private func send(_ kind: String, _ data: [String: Any], _ gen: Int) {
         webView.callAsyncJavaScript("window.__officeNativeEvent?.(gen, kind, data)", arguments: ["gen": gen, "kind": kind, "data": data], in: nil, in: .page)
     }
+}
+
+/// Stops watching when its owner goes. (An isolated deinit could do it, but
+/// needs Swift 6.2.)
+private final class Watchers {
+    var all: [any NSObjectProtocol] = []
+    deinit { all.forEach(NotificationCenter.default.removeObserver) }
 }
