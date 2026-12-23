@@ -416,5 +416,7 @@ public final class NativeOffice: @unchecked Sendable {
 
     func view() -> [Float] { queue.sync { camera.map { [$0.azimuth, $0.polar, $0.zoom, $0.target.x, $0.target.y, $0.target.z] } ?? [] } }
     func hitAreas() -> [(key: String, rect: CGRect)] { queue.sync { hits.map { (sim?.key($0.id) ?? "", $0.rect) } } }
+    /// What the line in the corner says about people without a place.
+    func notShown() -> String { queue.sync { String(offDutyText.split(separator: "|", omittingEmptySubsequences: false).first ?? "") } }
     func settle() { queue.sync {} }
 }

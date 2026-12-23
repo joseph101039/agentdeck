@@ -13,6 +13,8 @@ do {
     case ("check", 4): try check(dir(1), against: dir(2), pictures: dir(3))
     case ("window", 5):
         runWindow { try await WindowRun(url: URL(string: args[1])!, assets: dir(2), office: dir(3), native: true).check(dir(4)) }
+    case ("looks", 5):
+        runWindow { try await WindowRun(url: URL(string: args[1])!, assets: dir(2), office: dir(3), native: true).looks(dir(4)) }
     case ("input", 4):
         runWindow {
             @MainActor func run(_ native: Bool) -> WindowRun { WindowRun(url: URL(string: args[1])!, assets: dir(2), office: dir(3), native: native) }

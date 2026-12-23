@@ -39,7 +39,7 @@ final class WindowRun: NSObject, WKNavigationDelegate {
     }
 
     /// Who draws in pages loaded from now on, as OfficeWindow switches it.
-    private func allow(_ native: Bool) {
+    func allow(_ native: Bool) {
         let scripts = page.configuration.userContentController
         scripts.removeAllUserScripts()
         // The same twelve people whoever draws them: eight at work, four not.
@@ -63,14 +63,14 @@ final class WindowRun: NSObject, WKNavigationDelegate {
         do { return String(describing: try await page.evaluateJavaScript(s) ?? "nil") } catch { return "ERR \(error)" }
     }
     func wait(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
-    private func until(_ what: String, _ limit: Double = 12, _ test: String) async throws {
+    func until(_ what: String, _ limit: Double = 12, _ test: String) async throws {
         let t = Date()
         while await js("!!(\(test))") != "1" {
             if -t.timeIntervalSinceNow > limit { throw Failure("never: \(what) (" + (await js("[officeKind,officeEl.className,office&&office.people&&office.people.size,office&&office.loadError,state.data.sessions.length].join()")) + ")") }
             await wait(0.05)
         }
     }
-    private let settled = "typeof office!=='undefined'&&office&&!officeEl.classList.contains('loading')"
+    let settled = "typeof office!=='undefined'&&office&&!officeEl.classList.contains('loading')"
 
     func open() async throws -> Double {
         window.orderFrontRegardless()
@@ -209,7 +209,7 @@ final class WindowRun: NSObject, WKNavigationDelegate {
         return String(format: "#%02x%02x%02x", Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255))
     }
 
-    private func shot(_ name: String, _ dir: URL) async throws -> NSBitmapImageRep {
+    func shot(_ name: String, _ dir: URL) async throws -> NSBitmapImageRep {
         // At 2% the capture has almost no colour depth.
         window.alphaValue = 1
         await wait(0.25)

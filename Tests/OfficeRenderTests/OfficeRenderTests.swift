@@ -131,15 +131,15 @@ private final class Events: @unchecked Sendable {
         let office: NativeOffice, events = Events(), texture: MTLTexture
         let clock = Clock()
         final class Clock: @unchecked Sendable { var now = 1000.0 }
-        init(assets: URL = assetsAt, size: CGSize = CGSize(width: 900, height: 600)) throws {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Int(size.width), height: Int(size.height), mipmapped: false)
+        init(assets: URL = assetsAt, size: CGSize = CGSize(width: 900, height: 600), scale: CGFloat = 1) throws {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Int(size.width * scale), height: Int(size.height * scale), mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .shared
             texture = try #require(MTLCreateSystemDefaultDevice()?.makeTexture(descriptor: d))
             office = NativeOffice(assets: assets, office: officeAt) { [events] in events.add($0) }
             // Hidden, so only the test moves the clock.
             office.setVisible(window: false)
-            office.layout(CGRect(origin: CGPoint(x: 10, y: 50), size: size), scale: 1, background: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), dark: false)
+            office.layout(CGRect(origin: CGPoint(x: 10, y: 50), size: size), scale: scale, background: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), dark: false)
         }
         func pixels() -> [UInt8] {
             let w = texture.width, h = texture.height
@@ -149,18 +149,32 @@ private final class Events: @unchecked Sendable {
         }
         /// How far the colours are from a picture of the browser's, 0…255:
         /// half of them are closer than the first number, 9 in 10 than the second.
-        func difference(_ file: URL) throws -> (half: Int, most: Int) {
+        /// `block` averages that many pixels each way first: a tiny picture is
+        /// mostly edges, which the two smooth differently.
+        func difference(_ file: URL, block: Int = 1) throws -> (half: Int, most: Int) {
             let w = texture.width, h = texture.height, mine = pixels()
             var theirs = [UInt8](repeating: 0, count: w * h * 4), counts = [Int](repeating: 0, count: 256), total = 0
             let picture = try #require(NSBitmapImageRep(data: Data(contentsOf: file))?.cgImage)
             try #require(picture.width == w && picture.height == h)
             let c = CGContext(data: &theirs, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             try #require(c).draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
-            for p in stride(from: 0, to: mine.count, by: 4) {
-                // Empty floor around the room would only flatter the result.
-                if (0..<3).allSatisfy({ mine[p + $0] == mine[$0] && theirs[p + $0] == theirs[$0] }) { continue }
-                for k in 0..<3 { counts[abs(Int(mine[p + k]) - Int(theirs[p + k]))] += 1 }
-                total += 3
+            for y in stride(from: 0, through: h - block, by: block) {
+                for x in stride(from: 0, through: w - block, by: block) {
+                    var sum = [0, 0, 0], empty = true
+                    for j in 0..<block {
+                        for i in 0..<block {
+                            let p = ((y + j) * w + x + i) * 4
+                            for k in 0..<3 {
+                                sum[k] += Int(mine[p + k]) - Int(theirs[p + k])
+                                // Empty floor around the room would only flatter the result.
+                                if mine[p + k] != mine[k] || theirs[p + k] != theirs[k] { empty = false }
+                            }
+                        }
+                    }
+                    if empty { continue }
+                    for k in 0..<3 { counts[abs(sum[k]) / (block * block)] += 1 }
+                    total += 3
+                }
             }
             func below(_ part: Double) -> Int {
                 var n = 0
@@ -267,7 +281,7 @@ private final class Events: @unchecked Sendable {
             }
         }
         struct Someone: Decodable {}
-        struct Frame: Decodable { let t: Double, hit: [Area], people: [String: Someone] }
+        struct Frame: Decodable { let t: Double, off: Int, hit: [Area], people: [String: Someone] }
         let frames: [Frame]
     }
 
@@ -276,15 +290,16 @@ private final class Events: @unchecked Sendable {
     private static let traces = (ProcessInfo.processInfo.environment["OFFICE_TRACE"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }
     @Test(.enabled(if: haveGPU && !traces.isEmpty), arguments: traces) func everyoneIsWhereTheBrowserDrawsThem(dir: URL) throws {
         let trace = try JSONDecoder().decode(Trace.self, from: Data(contentsOf: dir.appendingPathComponent("office.json")))
-        let s = try Studio(size: CGSize(width: 900, height: 560))
-        struct Meta: Decodable { let start: Double?, dark: Bool?, pictures: [Double] }
+        struct Meta: Decodable { let start: Double?, dark: Bool?, size: [Double]?, scale: Double?, pictures: [Double] }
         let meta = try JSONDecoder().decode(Meta.self, from: Data(contentsOf: dir.appendingPathComponent("meta.json")))
+        let size = CGSize(width: meta.size?[0] ?? 900, height: meta.size?[1] ?? 560), scale = meta.scale ?? 1
+        let s = try Studio(size: size, scale: scale)
         // The story counts from noon in Taipei unless told otherwise.
         if let t = meta.start { _ = try s.office.ask("globalThis.OFFICE_HOUR = 12 + (\(t) - Date.UTC(2026, 0, 5, 4)) / 3600e3; 1") }
         _ = try s.office.ask(String(contentsOf: officeAt.appendingPathComponent("scripts/office-scenario.js"), encoding: .utf8))
         _ = try s.office.ask("Math.random = OfficeScenario.random(OfficeScenario.SEED); 1")
         let start = Double(try s.office.ask("OfficeScenario.START"))!
-        if meta.dark == true { s.office.layout(CGRect(x: 0, y: 0, width: 900, height: 560), scale: 1, background: OfficeColor.css("#1e1e1c")!, dark: true) }
+        if meta.dark == true { s.office.layout(CGRect(origin: .zero, size: size), scale: scale, background: OfficeColor.css("#1e1e1c")!, dark: true) }
         func times(_ list: String) throws -> [Double] { try JSONDecoder().decode([Double].self, from: Data(s.office.ask("JSON.stringify(OfficeScenario.\(list).map((r) => r[0]))").utf8)) }
         let teams = try times("rosters"), mouse = try times("mouse")
         var next = 0, moved = 0, place = 0.0, width = 0.0, seen = 0
@@ -307,9 +322,10 @@ private final class Events: @unchecked Sendable {
             }
             let browser = dir.appendingPathComponent("office-\(Int(f.t))-room.png")
             if meta.pictures.contains(f.t), FileManager.default.fileExists(atPath: browser.path) {
-                let d = try s.difference(browser)
+                let d = try s.difference(browser, block: size.width < 600 ? 4 : 1)
                 #expect(d.half <= 3 && d.most <= 8, "\(dir.lastPathComponent) \(f.t) \(d)")
             }
+            #expect(s.office.notShown().split(separator: " ").first.map(String.init) == (f.off > 0 ? "+\(f.off)" : nil), "\(f.t)")
             // Labels are redrawn every other step; in between they lag by one.
             guard n % 2 == 0 else { continue }
             // Bodies in the same order too: the last one under the cursor is meant.
