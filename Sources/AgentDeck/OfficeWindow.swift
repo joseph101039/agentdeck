@@ -18,8 +18,8 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
     /// Draws the 3D office itself, behind the page. nil where that cannot
     /// work; the page then draws it with WebGL.
     private let native: NativeOfficeHost?
-    /// `defaults write com.tonyhoang.agentdeck officeRenderer native|web`;
-    /// read again every time the window is opened.
+    /// `defaults write com.tonyhoang.agentdeck officeRenderer web` goes back
+    /// to WebGL; read again every time the window is opened.
     private static let rendererDefaultsKey = "officeRenderer"
     private var nativeOn = false
     private var statusObserver: AnyCancellable?
@@ -98,7 +98,7 @@ final class OfficeWindowController: NSWindowController, NSWindowDelegate, WKNavi
 
     /// Tells pages loaded from now on who draws. True when that changed.
     @discardableResult private func applyRenderer() -> Bool {
-        let want = native != nil && UserDefaults.standard.string(forKey: Self.rendererDefaultsKey) == "native"
+        let want = native != nil && UserDefaults.standard.string(forKey: Self.rendererDefaultsKey) != "web"
         guard want != nativeOn else { return false }
         nativeOn = want
         let scripts = webView.configuration.userContentController

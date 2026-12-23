@@ -385,6 +385,24 @@ first time the app runs. To change or disable:
 defaults write com.tonyhoang.agentdeck waitAlertMinutes -int 10   # or 0 to disable
 ```
 
+## Agent Office window
+
+The **Office** button in the session list opens the dashboard of
+[whatsmyagentdoing](https://github.com/joseph101039/whatsmyagentdoing). On macOS
+26 and later AgentDeck draws its built-in 3D office itself, with SceneKit on
+the GPU, behind the page's toolbar and cards: about half the CPU time of the
+page's WebGL. The list, the 2D office and the downloadable scenes are still
+drawn by the page, and so is everything on older systems or whenever the
+native office fails to start or stops drawing. To always let the page draw,
+then open the window again:
+
+```sh
+defaults write com.tonyhoang.agentdeck officeRenderer web   # delete it to undo
+```
+
+The models in `Resources/native-office` are baked from the web office. After
+changing that office, rebuild them with `scripts/bake-office.sh`.
+
 ## Tested against
 
 | Component | Version |
@@ -400,7 +418,7 @@ pane to focus — those rows say so instead of failing silently.
 ## Development
 
 ```sh
-swift build && ./test.sh    # 303 tests; works with CLT-only or full Xcode
+swift build && ./test.sh    # 374 tests; works with CLT-only or full Xcode
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules (each encodes a
