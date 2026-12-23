@@ -31,6 +31,10 @@ public final class OfficeBody {
     private let bones: [Bone]
     private let clips: [String: (duration: Double, tracks: [Track])]
     private let scale: Float
+    /// Sub-agents are smaller, which may only turn out later.
+    var small = false {
+        didSet { if small != oldValue { node.simdScale = SIMD3(repeating: scale * (small ? 0.8 : 1)) } }
+    }
     private var playing: [Playing] = []
     private var held = false
     /// Clips in the order they were first played. three.js keeps blending in
@@ -58,6 +62,7 @@ public final class OfficeBody {
 
     /// As new, for whoever comes next.
     public func start(small: Bool) {
+        self.small = small
         node.simdScale = SIMD3(repeating: scale * (small ? 0.8 : 1))
         playing = []
         order = []

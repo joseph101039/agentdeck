@@ -29,7 +29,9 @@ enum OfficeMessage: Equatable {
         case "visible": message = (m["on"] as? Bool).map { .visible($0) }
         case "pointer":
             guard let kind = (m["kind"] as? String).flatMap(NativeOffice.Pointer.init), let at else { return nil }
-            message = .pointer(kind, at, pans: m["pans"] as? Bool ?? false, clicks: m["clicks"] as? Bool ?? false)
+            let pans = m["pans"] as? Bool ?? false
+            // Older pages do not say; there, whatever did not pan clicked.
+            message = .pointer(kind, at, pans: pans, clicks: m["clicks"] as? Bool ?? !pans)
         case "wheel": message = at.flatMap { p in number("dy").map { .wheel(p, $0) } }
         default: message = nil
         }

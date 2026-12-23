@@ -8,7 +8,8 @@ import AppKit
 func soak(assets: URL, office folder: URL, minutes: Double) throws {
     final class Failed: @unchecked Sendable {
         private let lock = NSLock()
-        private var text: String?
+        private var text: String?, count = 0
+        var ready: Int { get { lock.withLock { count } } set { lock.withLock { count = newValue } } }
         var why: String? { get { lock.withLock { text } } set { lock.withLock { text = newValue } } }
     }
     let failed = Failed(), size = CGSize(width: 900, height: 600)
@@ -16,7 +17,10 @@ func soak(assets: URL, office folder: URL, minutes: Double) throws {
     d.usage = [.renderTarget, .shaderRead]
     guard let texture = MTLCreateSystemDefaultDevice()?.makeTexture(descriptor: d) else { throw Failure("no GPU") }
     func open() -> NativeOffice {
-        let o = NativeOffice(assets: assets, office: folder) { if case .failed(let why) = $0 { failed.why = why } }
+        let o = NativeOffice(assets: assets, office: folder) {
+            if case .failed(let why) = $0 { failed.why = why }
+            if case .ready = $0 { failed.ready += 1 }
+        }
         o.setVisible(window: false)
         o.layout(CGRect(origin: .zero, size: size), scale: 1, background: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), dark: false)
         return o
@@ -27,8 +31,15 @@ func soak(assets: URL, office folder: URL, minutes: Double) throws {
     func expect(_ ok: Bool, _ what: String) { if !ok { print("FAIL", what); bad += 1 } }
     func megabytes() -> Double {
         var i = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / 4)
-        _ = withUnsafeMutablePointer(to: &i) { p in p.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
-        return Double(i.phys_footprint) / 1_048_576
+        let got = withUnsafeMutablePointer(to: &i) { p in p.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+        return got == KERN_SUCCESS ? Double(i.phys_footprint) / 1_048_576 : .infinity
+    }
+    func finish(_ o: NativeOffice, leaving: Int) throws {
+        let t = Date()
+        while o.contents().waiting > leaving {
+            if -t.timeIntervalSinceNow > 5 { throw Failure("the GPU does not finish") }
+            usleep(200)
+        }
     }
     /// Ids go on counting, so everyone is new each time around.
     func roster(_ working: Int, idle: Int, from first: Int) -> String {
@@ -49,7 +60,7 @@ func soak(assets: URL, office folder: URL, minutes: Double) throws {
         for _ in 0..<change {
             now += 1.0 / 30
             _ = try office.still(now: now, wall: 1.7e12 + now * 1000, dt: 1.0 / 30, into: texture)
-            while office.contents().waiting > 1 { usleep(200) }
+            try finish(office, leaving: 1)
             CATransaction.flush() // no run loop here to let go of old labels
             steps += 1
         }
@@ -66,25 +77,28 @@ func soak(assets: URL, office folder: URL, minutes: Double) throws {
         if let why = failed.why { throw Failure("the office failed: \(why)") }
     }
     let end = megabytes()
-    expect(end <= warm * 1.1, "memory grew")
+    expect(peak <= warm * 1.1, "memory grew")
     print(String(format: "%d pictures, %d changes of team; %.0f MB warm, %.0f MB at most, %.0f MB at the end (%+.1f%%)", steps, turn, warm, peak, end, (end / warm - 1) * 100))
 
-    var first = 0.0
+    var first = 0.0, most = 0.0
+    failed.ready = 0
     for i in 1...40 {
-        autoreleasepool {
+        try autoreleasepool {
             let o = open()
             o.sessions(roster(12, idle: 3, from: 0))
-            for k in 0..<30 { _ = try? o.still(now: now + Double(k) / 30, wall: 1.7e12, dt: 1.0 / 30, into: texture) }
-            while o.contents().waiting > 0 { usleep(200) }
+            for k in 0..<30 { _ = try o.still(now: now + Double(k) / 30, wall: 1.7e12, dt: 1.0 / 30, into: texture) }
+            try finish(o, leaving: 0)
             o.close()
             o.settle()
         }
         CATransaction.flush()
         usleep(50_000)
         if i == 10 { first = megabytes() }
+        if i > 10 { most = max(most, megabytes()) }
     }
     let last = megabytes()
-    expect(last <= first * 1.1, "opening and closing it piles up")
+    expect(failed.ready == 40, "\(failed.ready) of 40 offices showed a picture")
+    expect(most <= first * 1.1, "opening and closing it piles up")
     print(String(format: "opened and closed 40 times: %.0f MB after ten, %.0f MB after all (%+.1f%%)", first, last, (last / first - 1) * 100))
     if let why = failed.why { throw Failure("the office failed: \(why)") }
     if bad > 0 { throw Failure("\(bad) checks failed") }

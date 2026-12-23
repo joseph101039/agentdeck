@@ -104,6 +104,7 @@ final class OfficeScene {
                 actors[p.id] = a
                 return a
             }()
+            a.body.small = p.small
             let moved = at - a.at
             a.at = at
             var want = p.face

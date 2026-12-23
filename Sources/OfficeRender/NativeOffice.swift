@@ -34,6 +34,7 @@ public final class NativeOffice: @unchecked Sendable {
     private let text = CanvasText(), badges: OfficeBadges
     private let replay: LabelReplay
     private var timer: DispatchSourceTimer?, interval = 0.0
+    private let pulse: Pulse
     private var size = CGSize.zero, origin = CGPoint.zero, scale: CGFloat = 2
     private var windowVisible = true, pageVisible = true, hasRoster = false, closed = false, announced = false
     private var roster: String?
@@ -54,7 +55,9 @@ public final class NativeOffice: @unchecked Sendable {
     public init(assets: URL, office: URL, onEvent: @escaping @Sendable (Event) -> Void) {
         assetsAt = assets
         officeAt = office
-        self.onEvent = onEvent
+        let once = Once(onEvent)
+        self.onEvent = { once.pass($0) }
+        pulse = Pulse { once.pass(.failed("no picture for \(Int(Pulse.patience)) seconds")) }
         let badges = OfficeBadges(folder: office)
         self.badges = badges
         replay = LabelReplay(text: text) { badges.image($0) }
@@ -96,6 +99,7 @@ public final class NativeOffice: @unchecked Sendable {
     }
 
     private func stop() {
+        pulse.rest()
         timer?.cancel()
         timer = nil
         interval = 0
@@ -243,6 +247,7 @@ public final class NativeOffice: @unchecked Sendable {
     private func run(hot: Bool) {
         let want = hot ? 1.0 / 30 : 0.2
         guard want != interval else { return }
+        if interval == 0 { pulse.expect() }
         interval = want
         timer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: queue)
@@ -278,7 +283,8 @@ public final class NativeOffice: @unchecked Sendable {
         let state = try sim.advance(now: now * 1000, wall: wall, dt: dt)
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        defer { SCNTransaction.commit() }
+        var changing = true
+        defer { if changing { SCNTransaction.commit() } }
         if scene.room?.info.code != state.room {
             let old = scene.room?.info
             try scene.enter(state.room)
@@ -316,11 +322,14 @@ public final class NativeOffice: @unchecked Sendable {
         }
         placeTags(state.people, heads, camera)
         scene.look(camera)
-        inFlight += 1
+        // Before drawing, or the picture still shows everyone a step behind.
+        SCNTransaction.commit()
+        changing = false
         try scene.draw(into: texture, at: now, present: present) { [weak self] error in
             guard let self else { return }
             self.queue.async { self.drawn(error) }
         }
+        inFlight += 1
         report.people = state.people.count
         return state.hot || gliding
     }
@@ -332,6 +341,7 @@ public final class NativeOffice: @unchecked Sendable {
         guard !closed else { return }
         guard let error else {
             gpuErrors = 0
+            pulse.beat()
             if !announced { announced = true; onEvent(.ready) }
             return
         }
@@ -425,4 +435,58 @@ public final class NativeOffice: @unchecked Sendable {
         queue.sync { ((tags.sublayers?.count ?? 1) - 1, scene?.things ?? 0, inFlight) }
     }
     @_spi(Testing) public func settle() { queue.sync {} }
+}
+
+/// Nothing after a failure: the page has moved on by then.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock(), then: @Sendable (NativeOffice.Event) -> Void
+    private var over = false
+    init(_ then: @escaping @Sendable (NativeOffice.Event) -> Void) { self.then = then }
+    func pass(_ e: NativeOffice.Event) {
+        let go = lock.withLock {
+            defer { if case .failed = e { over = true } }
+            return !over
+        }
+        if go { then(e) }
+    }
+}
+
+/// Notices when pictures stop coming although they should. Kept off the
+/// drawing queue, which is what may be stuck.
+final class Pulse: @unchecked Sendable {
+    static let patience = 5.0
+    private let lock = NSLock(), patience: Double, stuck: @Sendable () -> Void
+    private var since: Double?, timer: DispatchSourceTimer?
+    init(patience: Double = Pulse.patience, stuck: @escaping @Sendable () -> Void) {
+        self.patience = patience
+        self.stuck = stuck
+    }
+    deinit { timer?.cancel() }
+
+    /// The clock stands still while the Mac sleeps.
+    func beat() { lock.withLock { if since != nil { since = CACurrentMediaTime() } } }
+    func rest() {
+        lock.withLock {
+            since = nil
+            timer?.cancel()
+            timer = nil
+        }
+    }
+    func expect() {
+        lock.withLock {
+            since = CACurrentMediaTime()
+            guard timer == nil else { return }
+            let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            t.schedule(deadline: .now() + patience / 5, repeating: patience / 5, leeway: .milliseconds(200))
+            t.setEventHandler { [weak self] in self?.look() }
+            t.resume()
+            timer = t
+        }
+    }
+    private func look() {
+        let late = lock.withLock { since.map { CACurrentMediaTime() - $0 > patience } ?? false }
+        guard late else { return }
+        rest()
+        stuck()
+    }
 }

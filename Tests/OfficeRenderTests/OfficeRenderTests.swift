@@ -126,6 +126,9 @@ private final class Events: @unchecked Sendable {
             return all
         }
         #expect(pose(used) == pose(new))
+        used.small = true
+        #expect(pose(used) != pose(new))
+        used.small = false
         for clip in ["idle", "walk", "sit"] {
             for b in [used, new] { b.play(clip) }
             for _ in 0..<4 {
@@ -133,6 +136,19 @@ private final class Events: @unchecked Sendable {
                 #expect(pose(used) == pose(new), "\(clip)")
             }
         }
+    }
+
+    @Test func stuckPicturesAreNoticed() async throws {
+        let calls = Events(), p = Pulse(patience: 0.3) { calls.add(.failed("stuck")) }
+        p.expect()
+        for _ in 0..<8 { try await Task.sleep(for: .milliseconds(80)); p.beat() }
+        #expect(calls.failure == nil, "they keep coming")
+        p.rest()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(calls.failure == nil, "none are due")
+        p.expect()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(calls.failure == "stuck")
     }
 
     /// The app scales these by the blink, so a dark one would never light up.
@@ -166,7 +182,12 @@ private final class Events: @unchecked Sendable {
             office.setVisible(window: false)
             office.layout(CGRect(origin: CGPoint(x: 10, y: 50), size: size), scale: scale, background: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), dark: false)
         }
-        func pixels() -> [UInt8] {
+        func pixels() throws -> [UInt8] {
+            let t = Date()
+            while office.contents().waiting > 0 {
+                try #require(-t.timeIntervalSinceNow < 5)
+                usleep(200)
+            }
             let w = texture.width, h = texture.height
             var bytes = [UInt8](repeating: 0, count: w * h * 4)
             texture.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
@@ -176,8 +197,8 @@ private final class Events: @unchecked Sendable {
         /// half of them are closer than the first number, 9 in 10 than the second.
         /// `block` averages that many pixels each way first: a tiny picture is
         /// mostly edges, which the two smooth differently.
-        func difference(_ file: URL, block: Int = 1) throws -> (half: Int, most: Int) {
-            let w = texture.width, h = texture.height, mine = pixels()
+        func difference(_ file: URL, block: Int = 1) throws -> (half: Int, most: Int, worst: Int) {
+            let w = texture.width, h = texture.height, mine = try pixels()
             var theirs = [UInt8](repeating: 0, count: w * h * 4), counts = [Int](repeating: 0, count: 256), total = 0
             let picture = try #require(NSBitmapImageRep(data: Data(contentsOf: file))?.cgImage)
             try #require(picture.width == w && picture.height == h)
@@ -205,11 +226,28 @@ private final class Events: @unchecked Sendable {
                 var n = 0
                 return counts.firstIndex { n += $0; return Double(n) >= part * Double(total) } ?? 255
             }
-            return (below(0.5), below(0.9))
+            try #require(total > 0)
+            // A wrong colour somewhere small, such as the glass, hides among
+            // the rest: also the worst patch, on average over it.
+            let side = 20 * w / 900
+            var worst = 0
+            for y in stride(from: 0, through: h - side, by: side) {
+                for x in stride(from: 0, through: w - side, by: side) {
+                    for k in 0..<3 {
+                        var sum = 0
+                        for j in 0..<side { for i in 0..<side {
+                            let p = ((y + j) * w + x + i) * 4 + k
+                            sum += Int(mine[p]) - Int(theirs[p])
+                        } }
+                        worst = max(worst, abs(sum) / (side * side))
+                    }
+                }
+            }
+            return (below(0.5), below(0.9), worst)
         }
         func save(_ file: URL) throws {
             let w = texture.width, h = texture.height
-            var bytes = pixels()
+            var bytes = try pixels()
             let c = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             let picture = NSBitmapImageRep(cgImage: try #require(c?.makeImage()))
             try #require(picture.representation(using: .png, properties: [:])).write(to: file)
@@ -346,9 +384,9 @@ private final class Events: @unchecked Sendable {
                 try s.save(to.appendingPathComponent("office-\(Int(f.t))-room.png"))
             }
             let browser = dir.appendingPathComponent("office-\(Int(f.t))-room.png")
-            if meta.pictures.contains(f.t), FileManager.default.fileExists(atPath: browser.path) {
+            if meta.pictures.contains(f.t) {
                 let d = try s.difference(browser, block: size.width < 600 ? 4 : 1)
-                #expect(d.half <= 3 && d.most <= 8, "\(dir.lastPathComponent) \(f.t) \(d)")
+                #expect(d.half <= 3 && d.most <= 8 && d.worst <= 25, "\(dir.lastPathComponent) \(f.t) \(d)")
             }
             #expect(s.office.notShown().split(separator: " ").first.map(String.init) == (f.off > 0 ? "+\(f.off)" : nil), "\(f.t)")
             // Labels are redrawn every other step; in between they lag by one.

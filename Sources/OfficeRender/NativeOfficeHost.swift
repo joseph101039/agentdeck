@@ -53,7 +53,7 @@ public final class NativeOfficeHost: NSObject {
 
     /// Call once `view` is in its window.
     public func follow(_ window: NSWindow) {
-        watch(NSWindow.didChangeOcclusionStateNotification, window) { $0.current?.setVisible(window: $0.onScreen) }
+        watch(NSWindow.didChangeOcclusionStateNotification, window) { $0.showing() }
         watch(NSWindow.didChangeBackingPropertiesNotification, window) { $0.layoutAgain() }
     }
 
@@ -61,6 +61,13 @@ public final class NativeOfficeHost: NSObject {
         watchers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if let self { then(self) } }
         })
+    }
+
+    /// Nobody waits for a picture while the window cannot be seen.
+    private func showing() {
+        guard let current else { return }
+        current.setVisible(window: onScreen)
+        send("window", ["on": onScreen], generation)
     }
 
     private var onScreen: Bool { view.window.map { $0.occlusionState.contains(.visible) } ?? false }
@@ -71,6 +78,7 @@ public final class NativeOfficeHost: NSObject {
         current = nil
         again = nil
         stage.removeFromSuperview()
+        stage = NSView() // or the old one keeps all its layers until the next
         setTransparent(false)
     }
 
@@ -117,7 +125,7 @@ public final class NativeOfficeHost: NSObject {
             DispatchQueue.main.async { MainActor.assumeIsolated { if self?.mounts == mine { self?.tell(event, gen) } } }
         }
         current = made
-        made.setVisible(window: onScreen)
+        showing()
         stage = NSView()
         stage.layer = made.layer
         stage.wantsLayer = true
@@ -180,6 +188,10 @@ public final class NativeOfficeHost: NSObject {
             kind = "hover"
             data = ["key": key ?? NSNull(), "x": at.x, "y": at.y, "click": click]
         }
+        send(kind, data, gen)
+    }
+
+    private func send(_ kind: String, _ data: [String: Any], _ gen: Int) {
         webView.callAsyncJavaScript("window.__officeNativeEvent?.(gen, kind, data)", arguments: ["gen": gen, "kind": kind, "data": data], in: nil, in: .page)
     }
 }

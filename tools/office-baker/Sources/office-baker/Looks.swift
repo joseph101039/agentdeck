@@ -61,17 +61,20 @@ extension WindowRun {
             await wait(0.6)
             let none = drawn()
             try await keep("empty")
-            if native { expect(drawn() == none, "nobody there: no drawing") }
+            if native { expect(none > 0 && drawn() == none, "nobody there: no drawing") }
             _ = await js("__show(__full);0")
             await wait(1)
+            if native { expect(drawn() > none && none > 0, "somebody comes: the same office draws again") }
 
             for view in ["guide", "list"] {
                 await click(view)
                 let still = drawn()
                 try await keep(view)
-                if native { expect(drawn() == still, "\(view): no drawing") }
+                if native { expect(still > 0 && drawn() == still, "\(view): no drawing") }
             }
+            let before2 = drawn()
             await click("office")
+            if native { expect(drawn() > before2, "back in the office: the same one draws again") }
             for turn in 1...2 {
                 _ = await js("state.scene='cafe';makeOffice();0")
                 try await until("the cafe", 20, "\(settled)&&officeKind==='high:cafe'")
@@ -89,7 +92,7 @@ extension WindowRun {
             await wait(1)
             try await keep("back")
             let after = await running()
-            expect(after.intervals == before.intervals && after.frames <= before.frames + 2, "\(who): nothing left running after the tour (intervals \(before.intervals) → \(after.intervals), frames \(before.frames) → \(after.frames))")
+            expect(before.intervals > 0 && before.frames >= 0 && after.intervals == before.intervals && after.frames <= before.frames + 2, "\(who): nothing left running after the tour (intervals \(before.intervals) → \(after.intervals), frames \(before.frames) → \(after.frames))")
         }
 
         // Who sits where is chance, and the labels go along (the recordings compare

@@ -63,6 +63,7 @@ private func build(_ room: RoomExport) throws -> SCNNode {
         let k = SCNMaterial()
         k.lightingModel = m.unlit == true ? .constant : .physicallyBased
         if m.map >= 0 {
+            guard m.opacity == 1 else { throw Failure("a see-through material with a picture is not supported") }
             k.diffuse.contents = pictures[m.map]
             k.diffuse.wrapS = .repeat
             k.diffuse.wrapT = .repeat

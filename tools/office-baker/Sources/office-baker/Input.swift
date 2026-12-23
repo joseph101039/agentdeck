@@ -62,6 +62,23 @@ extension WindowRun {
     }
     private func shown() async -> String { await js("tip.style.display==='block'?tipKey:''") }
 
+    private func view(_ native: Bool) async -> [Double] {
+        native ? host.cameraState().map(Double.init)
+            : await numbers("[office.controls.getAzimuthalAngle(),office.controls.getPolarAngle(),office.camera.zoom,...office.controls.target.toArray()].join()")
+    }
+    /// The view glides on after a drag, by pictures drawn rather than by time:
+    /// longer on a busy Mac.
+    private func still(_ native: Bool) async {
+        await wait(1)
+        var last = await view(native), same = 0
+        for _ in 0..<60 where same < 3 {
+            await wait(0.25)
+            let now = await view(native)
+            same = zip(last, now).allSatisfy { abs($0 - $1) < 1e-4 } ? same + 1 : 0
+            last = now
+        }
+    }
+
     /// The same drags and wheel turns whoever draws; where the view ends up.
     private func turnAround(native: Bool) async throws -> [Double] {
         _ = try await open()
@@ -69,14 +86,13 @@ extension WindowRun {
         await wait(1)
         let b = await rect(), c = CGPoint(x: b.midX, y: b.midY)
         await drag(c, CGSize(width: 90, height: -15))
-        await wait(1.5)
+        await still(native)
         await drag(CGPoint(x: c.x - 80, y: c.y), CGSize(width: 60, height: 35), right: true)
-        await wait(1.5)
+        await still(native)
         await wheel(CGPoint(x: b.minX + b.width * 0.7, y: b.minY + b.height * 0.3), -600)
         await wheel(CGPoint(x: b.minX + b.width * 0.3, y: b.minY + b.height * 0.6), 250)
-        await wait(1.5)
-        return native ? host.cameraState().map(Double.init)
-            : await numbers("[office.controls.getAzimuthalAngle(),office.controls.getPolarAngle(),office.camera.zoom,...office.controls.target.toArray()].join()")
+        await still(native)
+        return await view(native)
     }
 
     func input(_ browser: WindowRun) async throws {
@@ -99,10 +115,10 @@ extension WindowRun {
         for _ in 0..<4 { await wheel(middle, 3000) }
         expect(host.cameraState()[2] == 0.6, "and at 0.6")
         await drag(CGPoint(x: 500, y: 300), CGSize(width: 0, height: 350))
-        await wait(1.5)
+        await still(true)
         expect(abs(host.cameraState()[1] - 0.35) < 1e-4, "looking down stops at 0.35")
         await drag(CGPoint(x: 500, y: 600), CGSize(width: 0, height: -450))
-        await wait(1.5)
+        await still(true)
         expect(abs(host.cameraState()[1] - 1.25) < 1e-4, "and level at 1.25")
 
         // A fresh view for pointing at people, once they have sat down.
@@ -189,8 +205,11 @@ extension WindowRun {
         await wait(6)
         let later = await js("closing.get(tipKey)?.phase??'none'")
         expect(later == "none", "it disarms by itself (\(later))")
-        try await pressClose("armed")
-        try await pressClose("failed")
+        // Presses lost to rebuilds may take longer than it stays armed.
+        for _ in 0..<3 where await js("closing.get(tipKey)?.phase") != "failed" {
+            try await pressClose("armed")
+            try await pressClose("failed")
+        }
         let asked = await js("__posts.join()"), result = await js("closing.get(tipKey)?.phase")
         expect(!asked.isEmpty && !asked.contains(",") && result == "failed", "two presses ask once (\(asked): \(result))")
 
